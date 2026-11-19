@@ -109,6 +109,7 @@ class TestFixtures {
   /// Returns the on-chain PublicOS account address for jmsl.
   static Future<EthereumAddress> loadJmslFromManager() async {
     if (_jmslAccountAddress != null) return _jmslAccountAddress!;
+    await assertLocalTestChain();
 
     final file = File(_jmslKeyPath);
     if (!await file.exists()) {
@@ -214,6 +215,28 @@ class TestFixtures {
   /// missing or doesn't define one. The local PublicOS chain.
   static const fallbackLocalRpc = 'http://127.0.0.1:8545'; // a hardhat node (never a shared node, never 4489's public RPC)
 
+  /// Refuses (throws) unless [url] is a local Hardhat node. The chain id can't
+  /// tell them apart (hardhat.config pins 4489 for EIP-712), so this asks the
+  /// node what software it is: production runs Nethermind. A forwarded port can
+  /// put a production node behind 127.0.0.1:8545. Tests never write to a
+  /// real chain.
+  static Future<void> assertLocalTestChain([String? url]) async {
+    final target = url ?? PublicOS.rpcOverrideUrl ?? fallbackLocalRpc;
+    String version;
+    try {
+      final res = await http.post(Uri.parse(target),
+          headers: {'content-type': 'application/json'},
+          body: jsonEncode({'jsonrpc': '2.0', 'id': 1, 'method': 'web3_clientVersion', 'params': []}));
+      version = ((jsonDecode(res.body) as Map<String, dynamic>)['result'] ?? '').toString();
+    } catch (e) {
+      throw StateError('REFUSED: could not ask $target what node it is ($e). Tests run only against a local Hardhat node.');
+    }
+    if (!version.toLowerCase().contains('hardhat')) {
+      throw StateError('REFUSED: $target is "$version", not a local Hardhat node. '
+          'Tests never touch a real chain (production is 4489 on Nethermind).');
+    }
+  }
+
   /// One-shot setup that walks the full init flow with jmsl loaded:
   ///   bootstrap → initCoreForTesting → debugAuth → setRpcOverride →
   ///   loadJmslFromManager → initBSP → initSSP.
@@ -237,6 +260,7 @@ class TestFixtures {
       markTestSkipped('Local PublicOS node at $fallbackLocalRpc unreachable');
       return null;
     }
+    await assertLocalTestChain(fallbackLocalRpc);
     PublicOS.setWeb3Connected(true);
 
     // The local chain's clock may already be ahead of the wall clock (earlier

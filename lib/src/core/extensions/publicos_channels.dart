@@ -1,5 +1,9 @@
 import 'dart:convert';
+import 'package:drift/drift.dart' show Value;
 import 'package:http/http.dart' as http;
+import 'package:publicos_core/src/database/database.dart' as db;
+import 'package:publicos_core/src/models/rss_models.dart'
+    show FeedInteractions, ItemInteractions;
 import 'package:wallet/wallet.dart' show EthereumAddress;
 import 'package:publicos_core/src/core/publicos_core.dart';
 import 'package:publicos_core/src/core/extensions/publicos_channel_signin.dart';
@@ -19,6 +23,16 @@ import 'package:publicos_core/src/utils/log.dart';
 /// Unified channel extension for PublicOS.
 /// Handles channel (feed + forum) and post management with the social server.
 /// All API routes use /channels/ instead of /feeds/ or /forums/.
+/// One item of the Latest document, rebuilt around its canonical URL, with
+/// the list's own entry for it.
+typedef _LatestParsed = ({
+  Post post,
+  String base,
+  String owner,
+  String slug,
+  Map entry
+});
+
 extension PublicOSChannels on PublicOS {
   static const _tag = 'Channels';
 
@@ -3308,7 +3322,17 @@ extension PublicOSChannels on PublicOS {
   /// interactions call, fetched in parallel batches (a list can hold 100).
   /// null = nothing filled yet (`{"latest": null}`) or the request failed.
   /// Reading this list records no read anywhere.
-  static Future<LatestList?> getLatestPosts() async {
+  ///
+  /// [onDocument] fires once, as soon as the document is parsed and BEFORE
+  /// the per-post counts are fetched, with the posts carrying the counts kept
+  /// from the last visit (the counts are up to 100 calls, signed
+  /// where the reader signs, and took ~17 s on a phone while the document
+  /// itself arrived in under one). The returned list is the same posts in the
+  /// same order with fresh counts. Each good answer is kept on the device
+  /// (document + counts) for [getCachedLatestPosts].
+  static Future<LatestList?> getLatestPosts(
+      {void Function(LatestList list)? onDocument}) async {
+    String raw;
     Map<String, dynamic> body;
     try {
       final response = await PublicOSSsp.makeRequest('GET', '/api/stats/latest/feed');
@@ -3316,17 +3340,150 @@ extension PublicOSChannels on PublicOS {
         Log.d(_tag, 'latest feed HTTP ${response.statusCode}');
         return null;
       }
-      body = jsonDecode(response.body) as Map<String, dynamic>;
+      raw = response.body;
+      body = jsonDecode(raw) as Map<String, dynamic>;
     } catch (e) {
       Log.d(_tag, 'latest feed failed: $e');
       return null;
     }
     final meta = body['latest'];
     if (meta is! Map<String, dynamic>) return null;
+    final parsed = _parseLatest(body, meta);
+
+    // The counts of the last visit: shown until the fresh ones land, and kept
+    // for a post whose call fails this time.
+    final stored = await _storedLatestCounts();
+    if (onDocument != null) {
+      onDocument(_latestList(meta, parsed, _latestItems(stored)));
+    }
+
+    Future<MapEntry<String, Map<String, dynamic>>?> countsOf(_LatestParsed p) async {
+      final post = p.post;
+      try {
+        final ixUrl = post.interactionsUrl ?? '${post.url}/interactions';
+        final interactions = await RssParser.fetchInteractions(ixUrl,
+            signed: await PublicOSChannelSignin.shouldSign(post.url ?? ixUrl));
+        final items = interactions?.raw?['items'];
+        final mine = items is Map ? items[post.uid] : null;
+        if (mine is Map) return MapEntry(post.uid, mine.cast<String, dynamic>());
+      } catch (_) {
+        // No counts: the post still lists.
+      }
+      final kept = stored[post.uid];
+      return kept is Map ? MapEntry(post.uid, kept.cast<String, dynamic>()) : null;
+    }
+
+    const batch = 12;
+    final counts = <String, dynamic>{};
+    for (var i = 0; i < parsed.length; i += batch) {
+      final end = i + batch < parsed.length ? i + batch : parsed.length;
+      final got = await Future.wait(parsed.sublist(i, end).map(countsOf));
+      for (final e in got) {
+        if (e != null) counts[e.key] = e.value;
+      }
+    }
+
+    final scope = PublicOS.sessionBlockchainAddress;
+    if (scope != null) {
+      try {
+        await PublicOS.database.upsertCachedFeed(db.FeedCacheCompanion.insert(
+          feedUrl: _latestCacheKey,
+          sessionAddress: scope,
+          body: raw,
+          fetchedAt: DateTime.now().millisecondsSinceEpoch,
+          interactions: Value(jsonEncode({'items': counts})),
+        ));
+      } catch (e) {
+        Log.e(_tag, 'latest cache write failed: $e');
+      }
+    }
+    return _latestList(meta, parsed, _latestItems(counts));
+  }
+
+  /// The Latest list as last kept on this device by [getLatestPosts], with
+  /// the counts of that visit. No network. null = nothing kept (first run, a
+  /// new session, or older than the feed cache's 7 days).
+  static Future<LatestList?> getCachedLatestPosts() async {
+    final scope = PublicOS.sessionBlockchainAddress;
+    if (scope == null) return null;
+    try {
+      final rows =
+          await PublicOS.database.getCachedFeeds([_latestCacheKey], scope);
+      if (rows.isEmpty || rows.first.body.isEmpty) return null;
+      final body = jsonDecode(rows.first.body);
+      if (body is! Map<String, dynamic>) return null;
+      final meta = body['latest'];
+      if (meta is! Map<String, dynamic>) return null;
+      return _latestList(meta, _parseLatest(body, meta),
+          _latestItems(_decodeLatestCounts(rows.first.interactions)));
+    } catch (e) {
+      Log.d(_tag, 'latest cache read failed: $e');
+      return null;
+    }
+  }
+
+  /// The Latest list's row in the feed cache: one per session, like a feed's
+  /// (`body` = the document as served, `interactions` = `{"items": {uid:
+  /// entry}}` built from the per-post answers). Not a URL, so no feed can
+  /// collide with it; swept by the cache's 7-day rule like any row.
+  static const _latestCacheKey = 'explore:latest';
+
+  static Map<String, dynamic> _decodeLatestCounts(String? raw) {
+    if (raw == null || raw.isEmpty) return const {};
+    try {
+      final decoded = jsonDecode(raw);
+      final items = decoded is Map ? decoded['items'] : null;
+      return items is Map ? items.cast<String, dynamic>() : const {};
+    } catch (_) {
+      return const {};
+    }
+  }
+
+  static Future<Map<String, dynamic>> _storedLatestCounts() async {
+    final scope = PublicOS.sessionBlockchainAddress;
+    if (scope == null) return const {};
+    try {
+      final rows =
+          await PublicOS.database.getCachedFeeds([_latestCacheKey], scope);
+      return rows.isEmpty
+          ? const {}
+          : _decodeLatestCounts(rows.first.interactions);
+    } catch (_) {
+      return const {};
+    }
+  }
+
+  static Map<String, ItemInteractions> _latestItems(Map<String, dynamic> raw) =>
+      FeedInteractions.fromJson({'items': raw}).items;
+
+  static LatestList _latestList(Map<String, dynamic> meta,
+      List<_LatestParsed> parsed, Map<String, ItemInteractions> counts) {
+    return LatestList(
+      filledAt: DateTime.tryParse(meta['filled_at'] as String? ?? '')?.toUtc() ??
+          DateTime.fromMillisecondsSinceEpoch(0, isUtc: true),
+      items: [
+        for (final p in parsed)
+          LatestPost(
+            post: (counts[p.post.uid]?.applyTo(p.post) ?? p.post)
+                .withInteractionUrls(
+                    baseUrl: p.base, ownerAddress: p.owner, slug: p.slug),
+            ssp: p.entry['ssp'] as String? ?? '',
+            receivedAt:
+                DateTime.tryParse(p.entry['received_at'] as String? ?? '')
+                        ?.toUtc() ??
+                    DateTime.fromMillisecondsSinceEpoch(0, isUtc: true),
+          ),
+      ],
+    );
+  }
+
+  /// The document's items, each rebuilt around its canonical URL.
+  static List<_LatestParsed> _parseLatest(
+      Map<String, dynamic> body, Map<String, dynamic> meta) {
     final items = body['items'] as List? ?? const [];
     final entries = meta['entries'] as List? ?? const [];
 
-    final parsed = <({Post post, String base, String owner, String slug, Map entry})>[];
+    final parsed = <_LatestParsed>[];
     for (var i = 0; i < items.length && i < entries.length; i++) {
       final item = items[i];
       final entry = entries[i];
@@ -3349,40 +3506,7 @@ extension PublicOSChannels on PublicOS {
         entry: entry,
       ));
     }
-
-    Future<LatestPost> withCounts(
-        ({Post post, String base, String owner, String slug, Map entry}) p) async {
-      var post = p.post;
-      try {
-        final ixUrl = post.interactionsUrl ?? '${post.url}/interactions';
-        final interactions = await RssParser.fetchInteractions(ixUrl,
-            signed: await PublicOSChannelSignin.shouldSign(post.url ?? ixUrl));
-        final mine = interactions?.items[post.uid];
-        if (mine != null) post = mine.applyTo(post);
-      } catch (_) {
-        // No counts: the post still lists.
-      }
-      post = post.withInteractionUrls(
-          baseUrl: p.base, ownerAddress: p.owner, slug: p.slug);
-      return LatestPost(
-        post: post,
-        ssp: p.entry['ssp'] as String? ?? '',
-        receivedAt: DateTime.tryParse(p.entry['received_at'] as String? ?? '')?.toUtc() ??
-            DateTime.fromMillisecondsSinceEpoch(0, isUtc: true),
-      );
-    }
-
-    const batch = 12;
-    final out = <LatestPost>[];
-    for (var i = 0; i < parsed.length; i += batch) {
-      final end = i + batch < parsed.length ? i + batch : parsed.length;
-      out.addAll(await Future.wait(parsed.sublist(i, end).map(withCounts)));
-    }
-    return LatestList(
-      filledAt: DateTime.tryParse(meta['filled_at'] as String? ?? '')?.toUtc() ??
-          DateTime.fromMillisecondsSinceEpoch(0, isUtc: true),
-      items: out,
-    );
+    return parsed;
   }
 
   /// The trending channels of one window and one list, in rank order. Each

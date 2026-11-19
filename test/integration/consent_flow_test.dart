@@ -62,6 +62,16 @@ void main() {
     final sponsor = fixture['sponsor'] as Map<String, dynamic>;
 
     // Point Core at the local node + override module addresses to match.
+    // Refuse anything that isn't a local Hardhat node.
+    final rpcUrl = fixture['rpcUrl'] as String;
+    final ver = jsonDecode((await http.post(Uri.parse(rpcUrl),
+            headers: {'content-type': 'application/json'},
+            body: jsonEncode({'jsonrpc': '2.0', 'id': 1, 'method': 'web3_clientVersion', 'params': []})))
+        .body)['result']
+        .toString();
+    if (!ver.toLowerCase().contains('hardhat')) {
+      throw StateError('REFUSED: $rpcUrl is "$ver", not a local Hardhat node.');
+    }
     PublicOS.web3Client =
         Web3Client(fixture['rpcUrl'] as String, http.Client());
     PublicOSBsp.accountManagerAddress =

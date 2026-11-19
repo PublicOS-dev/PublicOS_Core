@@ -1025,6 +1025,9 @@ class Post {
     String? postAuthorAddress,
     String? feedFoundAtAccountAddress,
     String? feedRecordKey,
+    // Drops the found-at pair (a null argument keeps the old value): a post
+    // opened from a share link whose tab did not verify shows no via.
+    bool clearFeedFoundAt = false,
     String? feedTitle,
     String? feedUrl,
     String? channelSlug,
@@ -1079,9 +1082,11 @@ class Post {
       canCommentAnswer: canCommentAnswer ?? this.canCommentAnswer,
       canReactAnswer: canReactAnswer ?? this.canReactAnswer,
       postAuthorAddress: postAuthorAddress ?? this.postAuthorAddress,
-      feedFoundAtAccountAddress:
-          feedFoundAtAccountAddress ?? this.feedFoundAtAccountAddress,
-      feedRecordKey: feedRecordKey ?? this.feedRecordKey,
+      feedFoundAtAccountAddress: clearFeedFoundAt
+          ? null
+          : feedFoundAtAccountAddress ?? this.feedFoundAtAccountAddress,
+      feedRecordKey:
+          clearFeedFoundAt ? null : feedRecordKey ?? this.feedRecordKey,
       feedTitle: feedTitle ?? this.feedTitle,
       feedUrl: feedUrl ?? this.feedUrl,
       channelSlug: channelSlug ?? this.channelSlug,

@@ -23,13 +23,23 @@
 /// https://publicos.dev/publicosAddress/0xAddr/<type>/<key>
 /// https://publicos.dev/inboxId/<inboxId>
 /// https://publicos.dev/conversationTopic/<topic>
+/// https://publicos.dev/post?url=<post address>[&feed=<feed address>]
 /// ```
+///
+/// A post link comes in two shapes:
+/// the `/post` one above, and a tab link that also names a post,
+/// `/publicosAddress/0xAddr/tab/<key>?post=<post address>[&feed=<feed address>]`.
+/// The post address is a PublicOS permalink, or an outside article's link;
+/// `feed` rides only with an outside post, whose address does not say which
+/// feed holds it. [postShareLink] writes both shapes.
 ///
 /// The first path segment is the identifier CLASS, not a purpose. `<type>` is a
 /// closed vocabulary; `<key>` is a record key (`tab`), an inbox label (`chat`)
 /// or an app name (`app`). The two tiers exist so an inbox label can never
 /// collide with a type name.
 library;
+
+import 'channel_url.dart';
 
 /// Which identifier class a link names.
 enum DeepLinkKind {
@@ -42,6 +52,9 @@ enum DeepLinkKind {
 
   /// `/conversationTopic/:topic` — a group chat by XMTP topic.
   conversationTopic,
+
+  /// `/post?url=<post address>` — a post with no found-at tab.
+  post,
 }
 
 /// The closed `:type` vocabulary of a `/publicosAddress/…` link.
@@ -54,8 +67,9 @@ enum DeepLinkTarget { profile, settings, management, tab, chat, app }
 class DeepLink {
   final DeepLinkKind kind;
 
-  /// The identifier: the account address, the inbox ID, or the (already
-  /// percent-decoded) conversation topic.
+  /// The identifier: the account address, the inbox ID, the (already
+  /// percent-decoded) conversation topic, or for [DeepLinkKind.post] the
+  /// post's address.
   final String identifier;
 
   /// The `:type` segment, for [DeepLinkKind.publicosAddress] only.
@@ -71,12 +85,22 @@ class DeepLink {
   /// client consumes it.
   final String? message;
 
+  /// The post this link opens: `?post=` on a `tab` link, and the same value
+  /// as [identifier] on a [DeepLinkKind.post] link. Null on every other link.
+  final String? post;
+
+  /// `&feed=` — the feed an OUTSIDE post lives in. Null for a PublicOS post
+  /// (its address already names the channel).
+  final String? feed;
+
   const DeepLink({
     required this.kind,
     required this.identifier,
     this.type,
     this.key,
     this.message,
+    this.post,
+    this.feed,
   });
 
   @override
@@ -89,14 +113,15 @@ class DeepLink {
 /// appUriHandler all list both), so it is matched here too.
 const Set<String> _publicosHosts = {'publicos.dev', 'www.publicos.dev'};
 
-/// The three claimed path prefixes. Anything else on publicos.dev is
+/// The claimed path prefixes. Anything else on publicos.dev is
 /// deliberately NOT ours — the marketing site, the lobby, `/manual`
 /// must keep opening in a browser. The Android manifest scopes its intent
-/// filter to exactly these three for the same reason.
+/// filter to exactly these for the same reason.
 const Set<String> _claimedClasses = {
   'publicosAddress',
   'inboxId',
   'conversationTopic',
+  'post',
 };
 
 /// True when [url] is a PublicOS link this parser would claim.
@@ -142,10 +167,24 @@ DeepLink? parse(String url) {
   if (!_publicosHosts.contains(uri.host.toLowerCase())) return null;
 
   final segments = uri.pathSegments.where((s) => s.isNotEmpty).toList();
-  if (segments.length < 2) return null;
+  if (segments.isEmpty) return null;
 
   final className = segments[0];
   if (!_claimedClasses.contains(className)) return null;
+
+  final feed = _webUrl(uri.queryParameters['feed']);
+
+  if (className == 'post') {
+    final post = _webUrl(uri.queryParameters['url']);
+    if (segments.length != 1 || post == null) return null;
+    return DeepLink(
+      kind: DeepLinkKind.post,
+      identifier: post,
+      post: post,
+      feed: feed,
+    );
+  }
+  if (segments.length < 2) return null;
 
   final identifier = Uri.decodeComponent(segments[1]);
   if (identifier.isEmpty) return null;
@@ -169,15 +208,62 @@ DeepLink? parse(String url) {
       // Guard the address shape here so no caller has to: a malformed address
       // would otherwise reach a chain read and fail far from the cause.
       if (!_looksLikeAddress(identifier)) return null;
+      final type = segments.length > 2 ? _targetFrom(segments[2]) : null;
+      final key = segments.length > 3 ? Uri.decodeComponent(segments[3]) : null;
+      // A post rides only on a tab link that names its tab.
+      final post = type == DeepLinkTarget.tab && key != null
+          ? _webUrl(uri.queryParameters['post'])
+          : null;
       return DeepLink(
         kind: DeepLinkKind.publicosAddress,
         identifier: identifier,
-        type: segments.length > 2 ? _targetFrom(segments[2]) : null,
-        key: segments.length > 3 ? Uri.decodeComponent(segments[3]) : null,
+        type: type,
+        key: key,
         message: message,
+        post: post,
+        feed: post == null ? null : feed,
       );
   }
   return null;
+}
+
+/// [value] when it is an absolute http(s) URL, else null. A post or feed
+/// address in a link is fetched, so nothing else is let through.
+String? _webUrl(String? value) {
+  if (value == null) return null;
+  final uri = Uri.tryParse(value.trim());
+  if (uri == null || uri.authority.isEmpty) return null;
+  if (uri.scheme != 'https' && uri.scheme != 'http') return null;
+  return value.trim();
+}
+
+/// The share link for a post.
+///
+/// [postUrl] is the post's address: a PublicOS permalink, or an outside
+/// article's link. With a found-at tab ([foundAtAddress] + [tabKey]) the link
+/// is that tab's, carrying the post; without one it is `/post?url=`.
+/// [feedUrl] is written only for an outside post, whose address does not
+/// name its feed.
+String postShareLink({
+  required String postUrl,
+  String? feedUrl,
+  String? foundAtAddress,
+  String? tabKey,
+}) {
+  final outside = postRefOf(postUrl) == null;
+  final feed = outside && feedUrl != null && feedUrl.isNotEmpty
+      ? '&feed=${Uri.encodeQueryComponent(feedUrl)}'
+      : '';
+  final post = Uri.encodeQueryComponent(postUrl);
+  final hasTab = foundAtAddress != null &&
+      foundAtAddress.isNotEmpty &&
+      tabKey != null &&
+      tabKey.isNotEmpty;
+  if (hasTab) {
+    return 'https://publicos.dev/publicosAddress/$foundAtAddress/tab/'
+        '${Uri.encodeComponent(tabKey)}?post=$post$feed';
+  }
+  return 'https://publicos.dev/post?url=$post$feed';
 }
 
 /// Null for an unknown type, which the caller treats as "land on the profile".

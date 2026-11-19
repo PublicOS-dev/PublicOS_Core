@@ -25,6 +25,20 @@ String? channelBaseOf(String url) {
   return '${uri.scheme}://${uri.authority}/api/$owner/channels/$slug';
 }
 
+/// Whether [a] and [b] are the same feed: the two URLs are cut after the
+/// channel's name and compared. Two URLs under a
+/// PublicOS channel match when their [channelBaseOf] is the same string:
+/// server, owner as written and slug all exact, only what follows the slug
+/// (`/json`, `/rss`, `/atom`, `/posts/<uid>`) dropped. The owner's casing
+/// counts because the server resolves it as written. Two outside URLs match
+/// only as the same string; one of each never matches.
+bool sameChannel(String a, String b) {
+  final ba = channelBaseOf(a);
+  final bb = channelBaseOf(b);
+  if (ba == null && bb == null) return a == b;
+  return ba != null && ba == bb;
+}
+
 /// The coordinates inside a post permalink,
 /// `<server>/api/<owner>/channels/<slug>/posts/<uid>` — the item `url` the
 /// SSP emits for every post (`buildJSONItem`). Everything is kept verbatim:

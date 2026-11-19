@@ -23,7 +23,7 @@ import '../fixtures/test_fixtures.dart';
 
 /// An RPC that is guaranteed to refuse the connection.
 const _deadRpc = 'http://127.0.0.1:1';
-const _localRpc = 'http://127.0.0.1:8545';
+const _localRpc = TestFixtures.fallbackLocalRpc;
 
 void main() {
   group('S14 — records read honesty', () {
