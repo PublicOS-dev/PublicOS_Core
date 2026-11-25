@@ -90,6 +90,10 @@ class Contacts extends Table {
   /// verifiedOwnership + checkedAt). Written by the contact icon. null = none.
   TextColumn get verifiedNftAvatar => text().nullable()();
   TextColumn get verifiedNftBanner => text().nullable()();
+  /// The account's MainSafe address (EIP-55), kept once known.
+  /// Permanent on chain (`SafeMemory.setMainSafeData` is write-once), so it
+  /// is never re-asked and never cleared. null = not asked yet.
+  TextColumn get mainSafe => text().nullable()();
   /// User-set bookmark flag (default false). Reserved for an upcoming
   /// real-vs-searched contact distinction; not wired to UI yet.
   BoolColumn get bookmarked => boolean().withDefault(const Constant(false))();
@@ -607,6 +611,49 @@ class ActivityEvents extends Table {
       ];
 }
 
+/// Token-transfer history, one row per transfer PER WALLET.
+///
+/// The Wallet tab's activity (the card's preview and the history sheet) reads
+/// from here, so a visit shows the wallet's history at once and asks the chain
+/// only for blocks it has not scanned yet (`PublicOSWallets.syncTransferHistory`,
+/// which keeps a "next block to scan" marker per wallet in `Settings`). Before,
+/// every launch re-read the whole chain and kept nothing.
+///
+/// A transfer between two of the user's own wallets is stored TWICE, once
+/// under each `wallet`: each wallet's history is complete by itself, and
+/// deleting one wallet's rows can never touch another's.
+///
+/// Not the notification store. `ActivityEvents` holds transfer EVENTS with a
+/// read state, from about three days before the device's first sweep; this is
+/// the ledger, from the first block. They are separate on purpose.
+///
+/// `wallet` and `token` are lowercase `0x` hex; `fromAddress` / `toAddress`
+/// are eip55; `amount` is the raw token amount in decimal (it does not fit an
+/// integer column); `timestamp` is the block time in ms.
+@DataClassName('WalletTransferRow')
+@TableIndex(
+    name: 'wallet_transfers_newest',
+    columns: {#sessionAddress, #chainId, #wallet, #blockNumber, #logIndex})
+class WalletTransfers extends Table {
+  IntColumn get id => integer().autoIncrement()();
+  TextColumn get sessionAddress => text()();
+  IntColumn get chainId => integer()();
+  TextColumn get wallet => text()();
+  TextColumn get token => text()();
+  TextColumn get fromAddress => text()();
+  TextColumn get toAddress => text()();
+  TextColumn get amount => text()();
+  IntColumn get blockNumber => integer()();
+  IntColumn get logIndex => integer()();
+  TextColumn get txHash => text()();
+  IntColumn get timestamp => integer()();
+
+  @override
+  List<Set<Column>> get uniqueKeys => [
+        {sessionAddress, chainId, wallet, txHash, logIndex}
+      ];
+}
+
 /// One row of the `used_nft_avatars` table — NFT avatars the current session
 /// has *seen as owned by self*. A per-client history that powers the avatar
 /// sheet's "Previously used" (EVM) and "Pick mine or used" (Solana) quick-pick
@@ -726,6 +773,7 @@ CREATE TABLE IF NOT EXISTS used_nft_avatars (
   FollowedAccounts,
   MutedChannels,
   ChannelSigninPrefs,
+  WalletTransfers,
 ])
 class AppDatabase extends _$AppDatabase {
   static const _tag = 'Database';
@@ -733,7 +781,7 @@ class AppDatabase extends _$AppDatabase {
   AppDatabase([QueryExecutor? executor]) : super(executor ?? _openConnection());
 
   @override
-  int get schemaVersion => 33;
+  int get schemaVersion => 36;
 
   /// Does [table] carry [column] right now? The ladder asks this before a
   /// step that would add or read a column, because `m.createTable` builds a
@@ -1364,6 +1412,55 @@ class AppDatabase extends _$AppDatabase {
                 debugPrint('AppDatabase: v33 — feed_cache.interactions added');
               }
             }
+
+            if (from < 34) {
+              // contacts.main_safe: an account's MainSafe, kept
+              // once known so wallet rows are named from the device. Purely
+              // additive; null on every existing row = not asked yet. Guarded
+              // like v33: the ladder test's files have no contacts table.
+              final hasContacts = (await m.database
+                      .customSelect(
+                          "SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'contacts'")
+                      .get())
+                  .isNotEmpty;
+              if (hasContacts && !await _hasColumn(m, 'contacts', 'main_safe')) {
+                await m.addColumn(contacts, contacts.mainSafe);
+                debugPrint('AppDatabase: v34 — contacts.main_safe added');
+              }
+            }
+
+            if (from < 35) {
+              // wallet_transfers: the per-wallet transfer history
+              // the Wallet tab reads. A new table, nothing to carry over: the
+              // first visit to each wallet fills it from the chain. The index
+              // is created by name, as `createAll` does on a fresh install.
+              await m.createTable(walletTransfers);
+              await customStatement(
+                  'CREATE INDEX IF NOT EXISTS wallet_transfers_newest ON '
+                  'wallet_transfers (session_address, chain_id, wallet, '
+                  'block_number, log_index)');
+              debugPrint('AppDatabase: v35 — wallet_transfers created');
+            }
+
+            if (from < 36) {
+              // Starred contacts. `contacts.bookmarked` has
+              // existed since v19 and nothing ever set it. From this version
+              // the chain-notification sweep watches starred contacts only,
+              // so every contact a device already holds starts starred (the
+              // user: "on first boot for this update, all users contacts get
+              // starred"): nobody loses a notification by upgrading, and they
+              // un-star from there. Guarded like v34: the ladder test's files
+              // may have no contacts table, or one older than v19.
+              final hasContacts = (await m.database
+                      .customSelect(
+                          "SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'contacts'")
+                      .get())
+                  .isNotEmpty;
+              if (hasContacts && await _hasColumn(m, 'contacts', 'bookmarked')) {
+                await customStatement('UPDATE contacts SET bookmarked = 1');
+                debugPrint('AppDatabase: v36 — every stored contact starred');
+              }
+            }
           });
         },
         beforeOpen: (details) async {
@@ -1606,6 +1703,27 @@ class AppDatabase extends _$AppDatabase {
     return (select(contacts)
           ..where((c) =>
               c.publicosAddress.equals(publicosAddress) &
+              c.sessionAddress.equals(sessionAddr))
+          ..limit(1))
+        .getSingleOrNull();
+  }
+
+  /// Store an account's MainSafe on its contact row (no-op without a row).
+  Future<int> setContactMainSafe(
+      String publicosAddress, String sessionAddr, String mainSafe) {
+    return (update(contacts)
+          ..where((c) =>
+              c.publicosAddress.equals(publicosAddress) &
+              c.sessionAddress.equals(sessionAddr)))
+        .write(ContactsCompanion(mainSafe: Value(mainSafe)));
+  }
+
+  /// The stored contact whose MainSafe is [mainSafe] (case-insensitive).
+  Future<Contact?> getContactByMainSafe(
+      String mainSafe, String sessionAddr) async {
+    return (select(contacts)
+          ..where((c) =>
+              c.mainSafe.lower().equals(mainSafe.toLowerCase()) &
               c.sessionAddress.equals(sessionAddr))
           ..limit(1))
         .getSingleOrNull();
@@ -2479,6 +2597,12 @@ class AppDatabase extends _$AppDatabase {
     // no assignments, a SQL syntax error SQLite raises at prepare time on EVERY
     // insert (the whole statement compiles up front), so even the first follow
     // would throw.
+    // The unique index compares the text as written, so a second spelling of
+    // the same account would slip past `insertOrIgnore`: look first.
+    if (await isFollowingAccount(
+        session: session, account: account, listId: listId)) {
+      return;
+    }
     await into(followedAccounts).insert(
       FollowedAccountsCompanion.insert(
         sessionAddress: session,
@@ -2510,13 +2634,13 @@ class AppDatabase extends _$AppDatabase {
       await (delete(followedAccounts)
             ..where((r) =>
                 r.sessionAddress.equals(session) &
-                r.accountAddress.equals(account) &
+                r.accountAddress.lower().equals(account.toLowerCase()) &
                 r.listId.equals(listId)))
           .go();
       await (delete(mutedChannels)
             ..where((r) =>
                 r.sessionAddress.equals(session) &
-                r.accountAddress.equals(account) &
+                r.accountAddress.lower().equals(account.toLowerCase()) &
                 r.listId.equals(listId)))
           .go();
     });
@@ -2537,7 +2661,7 @@ class AppDatabase extends _$AppDatabase {
     final row = await (select(followedAccounts)
           ..where((r) {
             final base = r.sessionAddress.equals(session) &
-                r.accountAddress.equals(account);
+                r.accountAddress.lower().equals(account.toLowerCase());
             return listId == null ? base : base & r.listId.equals(listId);
           })
           ..limit(1))
@@ -2555,7 +2679,7 @@ class AppDatabase extends _$AppDatabase {
     final rows = await (select(followedAccounts)
           ..where((r) =>
               r.sessionAddress.equals(session) &
-              r.accountAddress.equals(account)))
+              r.accountAddress.lower().equals(account.toLowerCase())))
         .get();
     return rows.map((r) => r.listId).toSet();
   }
@@ -2582,6 +2706,17 @@ class AppDatabase extends _$AppDatabase {
     required int listId,
     required String recordKey,
   }) async {
+    // The unique index compares the text as written, so a second spelling of
+    // the same account would slip past `insertOrIgnore`: look first.
+    final already = await (select(mutedChannels)
+          ..where((r) =>
+              r.sessionAddress.equals(session) &
+              r.accountAddress.lower().equals(account.toLowerCase()) &
+              r.listId.equals(listId) &
+              r.recordKey.equals(recordKey))
+          ..limit(1))
+        .getSingleOrNull();
+    if (already != null) return;
     await into(mutedChannels).insert(
       MutedChannelsCompanion.insert(
         sessionAddress: session,
@@ -2605,7 +2740,7 @@ class AppDatabase extends _$AppDatabase {
     return (delete(mutedChannels)
           ..where((r) =>
               r.sessionAddress.equals(session) &
-              r.accountAddress.equals(account) &
+              r.accountAddress.lower().equals(account.toLowerCase()) &
               r.listId.equals(listId) &
               r.recordKey.equals(recordKey)))
         .go();
@@ -2622,9 +2757,12 @@ class AppDatabase extends _$AppDatabase {
           ..where((r) =>
               r.sessionAddress.equals(session) & r.listId.equals(listId)))
         .get();
+    // Keyed by the account in LOWER CASE: an address is the same address
+    // whatever its capitals, and these rows hold it as the caller passed it.
+    // Look a key up with `.toLowerCase()`.
     final out = <String, Set<String>>{};
     for (final r in rows) {
-      (out[r.accountAddress] ??= <String>{}).add(r.recordKey);
+      (out[r.accountAddress.toLowerCase()] ??= <String>{}).add(r.recordKey);
     }
     return out;
   }
@@ -2728,6 +2866,32 @@ class AppDatabase extends _$AppDatabase {
   Future<List<Contact>> getStoredContacts(String sessionAddr) async {
     return (select(contacts)
           ..where((c) => c.sessionAddress.equals(sessionAddr))
+          ..orderBy([(c) => OrderingTerm.asc(c.displayName)]))
+        .get();
+  }
+
+  /// Star or un-star one stored contact (the `bookmarked` column; this is its
+  /// only writer). Returns the rows changed: 0 = that account is not a stored
+  /// contact for this session.
+  Future<int> setContactStarred(
+      String sessionAddr, String publicosAddress, bool starred) {
+    return customUpdate(
+      'UPDATE contacts SET bookmarked = ? '
+      'WHERE session_address = ? AND publicos_address = ? COLLATE NOCASE',
+      variables: [
+        Variable.withBool(starred),
+        Variable.withString(sessionAddr),
+        Variable.withString(publicosAddress),
+      ],
+      updates: {contacts},
+    );
+  }
+
+  /// The starred contacts of a session, by name.
+  Future<List<Contact>> getStarredContacts(String sessionAddr) async {
+    return (select(contacts)
+          ..where((c) =>
+              c.sessionAddress.equals(sessionAddr) & c.bookmarked.equals(true))
           ..orderBy([(c) => OrderingTerm.asc(c.displayName)]))
         .get();
   }
@@ -2948,11 +3112,14 @@ class AppDatabase extends _$AppDatabase {
       verifiedNftBanner: values['verifiedNftBanner'] == null
           ? const Value.absent()
           : Value(values['verifiedNftBanner'] as String?),
-      // null = "don't clobber" — a user-set bookmark must survive chain
-      // re-fetches / partial saves that carry no value (same guard as isCitizen).
-      bookmarked: values['bookmarked'] == null
+      // null = "not known by this caller": a stored Safe is never cleared.
+      mainSafe: values['mainSafe'] == null
           ? const Value.absent()
-          : Value(values['bookmarked'] as bool),
+          : Value(values['mainSafe'] as String?),
+      // `bookmarked` (the STAR) is NOT written here, whatever the caller
+      // carries. One call owns it, [setContactStarred]: a contact
+      // loaded earlier and saved later holds the value it was read with, and
+      // must not be able to undo a star the user set in between.
     );
 
     if (existing != null) {
@@ -3133,6 +3300,64 @@ class AppDatabase extends _$AppDatabase {
   Future<int> deleteActivityEventsForSession(String sessionAddr) async {
     return (delete(activityEvents)
           ..where((a) => a.sessionAddress.equals(sessionAddr)))
+        .go();
+  }
+
+  // ===========================================================================
+  // WALLET TRANSFERS QUERIES (per-wallet history — see PublicOSWallets)
+  // ===========================================================================
+
+  /// Store scanned transfers, ignoring any already present on the unique key
+  /// (a re-scanned block changes nothing).
+  Future<void> insertWalletTransfers(
+      List<WalletTransfersCompanion> rows) async {
+    if (rows.isEmpty) return;
+    await batch((b) {
+      b.insertAll(walletTransfers, rows, mode: InsertMode.insertOrIgnore);
+    });
+  }
+
+  /// One page of a wallet's history, newest first. With [beforeBlock] (and
+  /// [beforeLogIndex]) the page starts right after that transfer, which is
+  /// how the history sheet loads older ones as the user scrolls.
+  Future<List<WalletTransferRow>> getWalletTransfers(
+    String sessionAddr,
+    int chainId,
+    String wallet, {
+    int limit = 25,
+    int? beforeBlock,
+    int? beforeLogIndex,
+  }) async {
+    final q = select(walletTransfers)
+      ..where((t) =>
+          t.sessionAddress.equals(sessionAddr) &
+          t.chainId.equals(chainId) &
+          t.wallet.equals(wallet.toLowerCase()));
+    if (beforeBlock != null) {
+      final li = beforeLogIndex ?? 0;
+      q.where((t) =>
+          t.blockNumber.isSmallerThanValue(beforeBlock) |
+          (t.blockNumber.equals(beforeBlock) &
+              t.logIndex.isSmallerThanValue(li)));
+    }
+    q
+      ..orderBy([
+        (t) => OrderingTerm.desc(t.blockNumber),
+        (t) => OrderingTerm.desc(t.logIndex),
+      ])
+      ..limit(limit);
+    return q.get();
+  }
+
+  /// Delete one wallet's stored history on [chainId] (the wallet was removed,
+  /// or its chain restarted). Returns the number of rows removed.
+  Future<int> deleteWalletTransfers(
+      String sessionAddr, int chainId, String wallet) async {
+    return (delete(walletTransfers)
+          ..where((t) =>
+              t.sessionAddress.equals(sessionAddr) &
+              t.chainId.equals(chainId) &
+              t.wallet.equals(wallet.toLowerCase())))
         .go();
   }
 

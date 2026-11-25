@@ -7,6 +7,7 @@ import 'package:publicos_core/src/core/extensions/publicos_feed_lists.dart';
 import 'package:publicos_core/src/models/contact.dart';
 import 'package:publicos_core/src/models/feed_server/feed_server_models.dart';
 import 'package:publicos_core/src/models/record_model.dart';
+import 'package:publicos_core/src/utils/channel_url.dart';
 import 'package:publicos_core/src/utils/log.dart';
 
 /// One channel a followed account publishes on its profile. Any feed type —
@@ -119,7 +120,7 @@ extension PublicOSFollows on PublicOS {
   /// The channel SET moves at human speed (an author enlists a new channel
   /// maybe monthly); the feed BODIES move fast and are revalidated separately
   /// by FeedCache's conditional GET. Do not conflate the two.
-  static const Duration channelSetMaxAge = Duration(hours: 12);
+  static const Duration channelSetMaxAge = Duration(hours: 24);
 
   /// The channels [account] publishes ON THEIR PROFILE, from the local contact,
   /// refreshing from chain when the snapshot is stale.
@@ -306,10 +307,10 @@ extension PublicOSFollows on PublicOS {
 
     for (final channels in resolved) {
       for (final c in channels) {
-        if (mutes[c.accountAddress]?.contains(c.key) == true) {
+        if (mutes[c.accountAddress.toLowerCase()]?.contains(c.key) == true) {
           continue; // subtract by (account, record.key)
         }
-        out[c.feedUrl] = FollowedFeed(
+        out[feedUrlKey(c.feedUrl)] = FollowedFeed(
           feedUrl: c.feedUrl,
           origin: FeedOrigin.account,
           accountAddress: c.accountAddress,
@@ -321,8 +322,10 @@ extension PublicOSFollows on PublicOS {
     }
 
     for (final f in direct) {
-      if (out.containsKey(f.feedUrl)) continue; // account-origin wins
-      out[f.feedUrl] = FollowedFeed(
+      // Compared by [feedUrlKey]: the same feed in another spelling of the
+      // owner's address is still the same feed.
+      if (out.containsKey(feedUrlKey(f.feedUrl))) continue; // account-origin wins
+      out[feedUrlKey(f.feedUrl)] = FollowedFeed(
         feedUrl: f.feedUrl,
         origin: FeedOrigin.single,
         title: f.feedTitle,

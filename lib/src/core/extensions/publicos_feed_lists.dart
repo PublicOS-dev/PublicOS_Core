@@ -78,6 +78,10 @@ class RefreshedFeedList {
   /// The channel's `posting` — `'open'` marks a forum. Null for
   /// non-PublicOS feeds and multi-feed refreshes.
   final String? postingPolicy;
+  /// The channel's `layout` (`feed` | `forum`): how the owner wants it
+  /// drawn. Null when the server sent none; read it through
+  /// [channelLayoutOf] with [postingPolicy] for the fallback.
+  final String? layout;
 
   /// `channel.access.private` — true when this is a private channel the
   /// (approved) reader is seeing. Single-feed path only; null for
@@ -121,6 +125,7 @@ class RefreshedFeedList {
     this.language,
     this.stats,
     this.postingPolicy,
+    this.layout,
     this.isPrivate,
     this.canPost,
     this.hasMore = false,
@@ -418,7 +423,8 @@ extension PublicOSFeedLists on PublicOS {
       final lists = await getUserLists();
       for (final list in lists.where((l) => l.isSingle)) {
         final feeds = await getFeedsInList(list.id);
-        if (feeds.any((f) => f.feedUrl == feedUrl)) return list;
+        final key = feedUrlKey(feedUrl);
+        if (feeds.any((f) => feedUrlKey(f.feedUrl) == key)) return list;
       }
       return null;
     } catch (e) {
@@ -444,7 +450,8 @@ extension PublicOSFeedLists on PublicOS {
       if (PublicOS.sessionBlockchainAddress == null) return false;
 
       final existingFeeds = await PublicOS.database.getFeedsForList(listId);
-      if (existingFeeds.any((f) => f.feedUrl == feedUrl)) {
+      final key = feedUrlKey(feedUrl);
+      if (existingFeeds.any((f) => feedUrlKey(f.feedUrl) == key)) {
         return true; // already present
       }
 
@@ -663,6 +670,7 @@ extension PublicOSFeedLists on PublicOS {
     String? language,
     ChannelStats? stats,
     String? postingPolicy,
+    String? layout,
     bool? isPrivate,
     bool hasMore,
   })? _feedFromCachedBody(
@@ -708,6 +716,7 @@ extension PublicOSFeedLists on PublicOS {
         language: parsed.language,
         stats: parsed.stats,
         postingPolicy: parsed.postingPolicy,
+        layout: parsed.layout,
         isPrivate: parsed.isPrivate,
         hasMore: parsed.hasMore,
       );
@@ -1060,6 +1069,7 @@ extension PublicOSFeedLists on PublicOS {
         String? language,
         ChannelStats? stats,
         String? postingPolicy,
+        String? layout,
         bool? isPrivate,
         bool hasMore,
         bool locked,
@@ -1083,6 +1093,7 @@ extension PublicOSFeedLists on PublicOS {
           language: null,
           stats: null,
           postingPolicy: null,
+          layout: null,
           isPrivate: true, // a locked verdict IS the privacy signal
           hasMore: false,
           locked: true,
@@ -1102,6 +1113,7 @@ extension PublicOSFeedLists on PublicOS {
         language: decoded.language,
         stats: decoded.stats,
         postingPolicy: decoded.postingPolicy,
+        layout: decoded.layout,
         isPrivate: decoded.isPrivate,
         hasMore: decoded.hasMore,
         locked: false,
@@ -1207,6 +1219,7 @@ extension PublicOSFeedLists on PublicOS {
       String? language;
       ChannelStats? stats;
       String? postingPolicy;
+      String? layout;
       bool? isPrivate;
       String? imageUrl;
       var hasMore = false;
@@ -1237,6 +1250,7 @@ extension PublicOSFeedLists on PublicOS {
         language = decoded?.language;
         stats = decoded?.stats;
         postingPolicy = decoded?.postingPolicy;
+        layout = decoded?.layout;
         isPrivate = decoded?.isPrivate;
         hasMore = decoded?.hasMore ?? false;
         imageUrl = decoded?.imageUrl;
@@ -1249,6 +1263,7 @@ extension PublicOSFeedLists on PublicOS {
         language = parsedFeed.language;
         stats = parsedFeed.stats;
         postingPolicy = parsedFeed.postingPolicy;
+        layout = parsedFeed.layout;
         isPrivate = parsedFeed.isPrivate;
         hasMore = parsedFeed.hasMore;
         imageUrl = _iconOf(parsedFeed.imageUrl);
@@ -1296,6 +1311,7 @@ extension PublicOSFeedLists on PublicOS {
         language: language,
         stats: stats,
         postingPolicy: postingPolicy,
+        layout: layout,
         isPrivate: isPrivate,
         // Per reader and never cached: read off this round trip's
         // interactions answer, which a 304 carries too.
@@ -1393,6 +1409,7 @@ extension PublicOSFeedLists on PublicOS {
       language: parsed.language,
       stats: parsed.stats,
       postingPolicy: parsed.postingPolicy,
+      layout: parsed.layout,
       isPrivate: parsed.isPrivate,
       hasMore: parsed.hasMore,
       channel: parsed.channel,

@@ -70,9 +70,83 @@ extension PublicOSContacts on PublicOS {
       await PublicOS.database.saveContactRaw(values);
       Log.d(_tag, '[SAVE] ${toSave.displayName} '
           '(${toSave.publicosAddress?.eip55With0x ?? "no-address"})');
+      if (toSave.publicosAddress != null && toSave.mainSafe == null) {
+        _queueMainSafe(toSave.publicosAddress!);
+      }
     } catch (e) {
       Log.e(_tag, '[SAVE] Error: $e');
       rethrow;
+    }
+  }
+
+  // -- MainSafe, kept on the contact ---------------------------
+  //
+  // An account's MainSafe never changes (write-once on chain), so it is
+  // asked once and stored on the contact row. Saving a contact that has none
+  // stored queues ONE background ask (never awaited by the save: contacts are
+  // saved in bulk from feeds); readers go through [mainSafeOf]. An empty or
+  // failed answer is never stored: every account has a Safe, so that is a
+  // lookup to retry later, not a fact.
+
+  /// Accounts asked this run (lowercase), so a contact saved many times asks
+  /// once. A failed ask leaves the set, to be retried on a later save.
+  static final Set<String> _mainSafeAsked = {};
+  static Future<void> _mainSafeTail = Future.value();
+
+  static void _queueMainSafe(EthereumAddress account) {
+    final key = account.eip55With0x.toLowerCase();
+    if (!_mainSafeAsked.add(key)) return;
+    // One at a time: a feed can save a hundred new authors at once.
+    _mainSafeTail = _mainSafeTail.then((_) async {
+      try {
+        if (await mainSafeOf(account) == null) _mainSafeAsked.remove(key);
+      } catch (_) {
+        _mainSafeAsked.remove(key);
+      }
+    });
+  }
+
+  /// [account]'s MainSafe address: the stored one when its contact has it
+  /// (no network), else asked from the chain and stored on the contact row
+  /// when there is one. null = could not tell right now (ask again later).
+  static Future<String?> mainSafeOf(EthereumAddress account) async {
+    final session = PublicOS.sessionBlockchainAddress;
+    if (session != null) {
+      try {
+        final row = await PublicOS.database
+            .getContactByPublicosAddress(account.eip55With0x, session);
+        final kept = row?.mainSafe;
+        if (kept != null && kept.isNotEmpty) return kept;
+      } catch (_) {}
+    }
+    String? safe;
+    try {
+      safe = await PublicOSSafe.getMainSafeAddress(account);
+    } catch (_) {
+      return null;
+    }
+    if (safe == null || safe.isEmpty) return null;
+    if (session != null) {
+      try {
+        await PublicOS.database
+            .setContactMainSafe(account.eip55With0x, session, safe);
+      } catch (e) {
+        Log.e(_tag, '[MAIN_SAFE] store failed: $e');
+      }
+    }
+    return safe;
+  }
+
+  /// The stored contact whose MainSafe is [safeAddress], or null. Local only.
+  static Future<Contact?> getContactByMainSafe(String safeAddress) async {
+    final session = PublicOS.sessionBlockchainAddress;
+    if (session == null) return null;
+    try {
+      final row =
+          await PublicOS.database.getContactByMainSafe(safeAddress, session);
+      return row == null ? null : DatabaseHelpers.contactFromRow(row);
+    } catch (_) {
+      return null;
     }
   }
 
@@ -97,6 +171,73 @@ extension PublicOSContacts on PublicOS {
       Log.e(_tag, '[REMOVE] Error: $e');
       rethrow;
     }
+  }
+
+  // -- Starred contacts ----------------------------------------
+  //
+  // The contacts table is a profile cache: anyone the app resolved is a row.
+  // A STAR is the user saying "this one I care about": chain notifications
+  // are fetched for starred contacts only (PublicOSActivity). The flag is the
+  // `bookmarked` column; [setStarred] is its only writer.
+
+  /// Is [account] the publicos root org? Always counted as starred, and the
+  /// apps show no toggle for it.
+  static bool isAlwaysStarred(EthereumAddress account) {
+    final root = PublicOSBsp.publicosRootOrgAddress;
+    return root != null &&
+        root.eip55With0x.toLowerCase() == account.eip55With0x.toLowerCase();
+  }
+
+  /// Is [account] starred (stored and flagged, or the root org)?
+  static Future<bool> isStarred(EthereumAddress account) async {
+    if (isAlwaysStarred(account)) return true;
+    final c = await getContact(account);
+    return c?.bookmarked == true;
+  }
+
+  /// Star or un-star [contact]. A contact that is not stored yet is saved
+  /// first (starring someone from their profile is how they become a kept
+  /// contact). The root org and the user's own account are left alone.
+  /// Returns the state after the call.
+  static Future<bool> setStarred(Contact contact, bool starred) async {
+    final session = PublicOS.sessionBlockchainAddress;
+    final account = contact.publicosAddress;
+    if (session == null || account == null) return false;
+    if (isAlwaysStarred(account)) return true;
+    final me = PublicOS.myPublicosAddress?.toLowerCase();
+    if (me != null && account.eip55With0x.toLowerCase() == me) return false;
+    try {
+      var changed = await PublicOS.database
+          .setContactStarred(session, account.eip55With0x, starred);
+      if (changed == 0 && starred) {
+        await saveContact(contact);
+        changed = await PublicOS.database
+            .setContactStarred(session, account.eip55With0x, true);
+      }
+      return changed > 0 ? starred : false;
+    } catch (e) {
+      Log.e(_tag, '[STAR] Error: $e');
+      rethrow;
+    }
+  }
+
+  /// The accounts the chain-notification sweep watches for the user's
+  /// contacts: every starred one, plus the root org.
+  static Future<List<EthereumAddress>> starredAccounts() async {
+    final session = PublicOS.sessionBlockchainAddress;
+    if (session == null) return [];
+    final out = <String, EthereumAddress>{};
+    try {
+      for (final row in await PublicOS.database.getStarredContacts(session)) {
+        final a = DatabaseHelpers.contactFromRow(row).publicosAddress;
+        if (a != null) out[a.eip55With0x.toLowerCase()] = a;
+      }
+    } catch (e) {
+      Log.e(_tag, '[STAR] list error: $e');
+    }
+    final root = PublicOSBsp.publicosRootOrgAddress;
+    if (root != null) out[root.eip55With0x.toLowerCase()] = root;
+    return out.values.toList();
   }
 
   // ============================================================================

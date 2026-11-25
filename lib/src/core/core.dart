@@ -37,6 +37,7 @@ export 'extensions/publicos_feed_lists.dart';
 
 // Account-based follow (followed accounts + per-channel mutes, derived + merged)
 export 'extensions/publicos_follows.dart';
+export 'extensions/publicos_signature_backlog.dart';
 
 // Attachment caching
 export 'extensions/publicos_attachment_cache.dart';

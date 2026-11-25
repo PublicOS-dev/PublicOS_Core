@@ -91,6 +91,7 @@ class DatabaseHelpers {
       isPublicOrg: row.isPublicOrg,
       verifiedNftAvatar: row.verifiedNftAvatar,
       verifiedNftBanner: row.verifiedNftBanner,
+      mainSafe: row.mainSafe,
       bookmarked: row.bookmarked,
     );
   }
@@ -128,6 +129,7 @@ class DatabaseHelpers {
       'isPublicOrg': contact.isPublicOrg,
       'verifiedNftAvatar': contact.verifiedNftAvatar,
       'verifiedNftBanner': contact.verifiedNftBanner,
+      'mainSafe': contact.mainSafe,
       'bookmarked': contact.bookmarked,
     };
   }

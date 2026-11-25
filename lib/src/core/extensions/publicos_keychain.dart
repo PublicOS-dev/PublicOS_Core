@@ -1,8 +1,12 @@
 import 'dart:convert';
+import 'dart:io';
 import 'dart:math';
 import 'dart:typed_data';
 import 'package:flutter/material.dart';
 import 'package:publicos_core/src/core/core.dart';
+import 'package:publicos_core/src/core/extensions/publicos_ssp.dart';
+import 'package:publicos_core/src/models/feed_server/feed_server_models.dart';
+import 'package:publicos_core/src/utils/chat_backup_codec.dart';
 import 'package:publicos_core/src/utils/log.dart';
 import 'package:web3dart/web3dart.dart';
 import 'package:wallet/wallet.dart';
@@ -19,6 +23,28 @@ class XmtpDbKeyMismatchException implements Exception {
   @override
   String toString() => 'XmtpDbKeyMismatchException($walletAddress): '
       'Local XMTP database exists with a different encryption key. $message';
+}
+
+/// The exported chat database is over the SSP's file cap.
+class ChatBackupTooLargeException implements Exception {
+  final int sizeBytes;
+  final int maxBytes;
+  ChatBackupTooLargeException(this.sizeBytes, this.maxBytes);
+
+  @override
+  String toString() =>
+      'ChatBackupTooLargeException: $sizeBytes bytes, the limit is $maxBytes';
+}
+
+/// The account's free media quota on its SSP is smaller than the backup.
+class ChatBackupQuotaException implements Exception {
+  final int needMb;
+  final int freeMb;
+  ChatBackupQuotaException({required this.needMb, required this.freeMb});
+
+  @override
+  String toString() =>
+      'ChatBackupQuotaException: needs $needMb MB, $freeMb MB free';
 }
 
 /// Thrown when XMTP client initialization fails because the key's inbox has
@@ -351,11 +377,36 @@ extension PublicOSKeychain on PublicOS {
   }
 
   /// Delete a key and all associated data
-  /// Note: The XMTP DB key (indexed by wallet address) is NOT deleted here,
-  /// because the DB file persists on disk and another label could share the same wallet.
-  static Future<void> deleteKey(String userAddress, String label) async {
+  /// Note: by default the XMTP DB key (indexed by wallet address) is NOT
+  /// deleted here, because the DB file persists on disk and another label
+  /// could share the same wallet. So the same key imported again opens its
+  /// old chats with no set-up step.
+  ///
+  /// [deleteChats] true also removes this key's chat data from the device
+  /// (see [deleteKeyChats]): the same key under another label loses it too,
+  /// and a later import of the key goes through the set-up dialog again.
+  static Future<void> deleteKey(String userAddress, String label,
+      {bool deleteChats = false}) async {
     try {
-      // Delete the key and metadata (DB key is kept — see note above)
+      if (deleteChats) {
+        // While the key is still stored: its address and inbox come from it.
+        await deleteKeyChats(userAddress, label);
+      }
+      // The key may have been a wallet (Wallet tab): forget its stored
+      // transfer history too, while its address can still be derived
+      //. Best-effort; a later import fills it again.
+      try {
+        final pk = await exportPrivateKey(userAddress, label);
+        if (pk != null) {
+          await PublicOSWallets.deleteTransferHistory(
+            EthPrivateKey.fromHex(pk).address,
+            chainId: PublicOS.CHAIN_ID,
+          );
+        }
+      } catch (e) {
+        Log.w(_tag, 'deleteKey: transfer history not cleared: $e');
+      }
+      // Delete the key and metadata (the DB key is kept unless deleteChats)
       final keyKey = _getKeyStorageKey(userAddress, label);
       final metadataKey = _getMetadataStorageKey(userAddress, label);
 
@@ -385,6 +436,90 @@ extension PublicOSKeychain on PublicOS {
       Log.e(_tag, 'Error deleting key: $e');
       throw Exception('Error deleting keychain key: $e');
     }
+  }
+
+  /// The inbox id of the chat data this device holds for [label], or null
+  /// when the key is not set up for messaging here (nothing to delete).
+  static Future<String?> keyChatsInboxId(
+      String userAddress, String label) async {
+    if (await exportXmtpDbKeyForLabel(userAddress, label) == null) return null;
+    if (PublicOS.currentXmtpKeyLabel == label &&
+        PublicOS.clientXmtpInboxId != null) {
+      return PublicOS.clientXmtpInboxId;
+    }
+    return await _storedInboxId(userAddress, label);
+  }
+
+  /// Remove from this device everything messaging keeps for the key [label]:
+  /// the XMTP database file, its encryption key, and the app's own copy of
+  /// that inbox's conversations and messages. The key itself stays. Nothing
+  /// changes on the XMTP network: the installation stays registered, so a
+  /// later "start fresh" spends a new slot while a restored backup reuses
+  /// this one. If that inbox is the one loaded now, it is closed first.
+  static Future<void> deleteKeyChats(String userAddress, String label) async {
+    final privateKeyHex = await exportPrivateKey(userAddress, label);
+    if (privateKeyHex == null) {
+      throw Exception('Private key not found for label: $label');
+    }
+    final walletAddress =
+        EthPrivateKey.fromHex(privateKeyHex).address.eip55With0x;
+    final loadedHere = PublicOS.clientXmtpAddress != null &&
+        PublicOS.clientXmtpAddress!.toLowerCase() ==
+            walletAddress.toLowerCase();
+    String? inboxId = (loadedHere ? PublicOS.clientXmtpInboxId : null) ??
+        await _storedInboxId(userAddress, label);
+    Log.i(_tag,
+        '[DELETE-CHATS] label="$label" wallet=$walletAddress inbox=$inboxId loadedHere=$loadedHere');
+
+    if (loadedHere) {
+      // The file cannot be deleted while the client holds it open.
+      try {
+        await PublicOS.xmtpClient?.closeClient();
+      } catch (e) {
+        Log.w(_tag, '[DELETE-CHATS] closeClient: $e');
+      }
+      await PublicOS.clearXmtpClientState();
+    }
+
+    if (inboxId == null) {
+      // Android/iOS need the inbox id to find the file.
+      try {
+        inboxId = await XmtpPlugin.staticGetInboxIdForAddress(walletAddress);
+      } catch (e) {
+        Log.w(_tag, '[DELETE-CHATS] inbox lookup failed: $e');
+      }
+    }
+    try {
+      await XmtpPlugin.staticDeleteLocalDatabase(walletAddress, inboxId ?? '',
+          dbDirectory: PublicOS.xmtpDbDirectory);
+      Log.d(_tag, '[DELETE-CHATS] database file deleted');
+    } catch (e) {
+      // Without its key (deleted next) a file left behind is unreadable, but
+      // it would block a restore: say so in the log.
+      Log.e(_tag, '[DELETE-CHATS] database file delete FAILED: $e');
+    }
+
+    await PublicOS.secureStorage
+        .delete(key: _getXmtpDbKeyStorageKey(userAddress, walletAddress));
+
+    if (inboxId != null && inboxId.isNotEmpty) {
+      final id = inboxId;
+      try {
+        final db = PublicOS.database;
+        await db.transaction(() async {
+          await (db.delete(db.messages)
+                ..where((m) => m.ownerInboxId.equals(id)))
+              .go();
+          await (db.delete(db.conversations)
+                ..where((c) => c.ownerInboxId.equals(id)))
+              .go();
+        });
+        Log.d(_tag, '[DELETE-CHATS] app copy of the inbox cleared');
+      } catch (e) {
+        Log.e(_tag, '[DELETE-CHATS] clearing the app copy failed: $e');
+      }
+    }
+    Log.i(_tag, '[DELETE-CHATS] DONE for "$label"');
   }
 
   /// Update a key's label
@@ -1383,6 +1518,195 @@ extension PublicOSKeychain on PublicOS {
       Log.d(_tag, '[COPY-KEY] key fingerprint=${_keyFingerprint(base64Decode(base64DbKey))} for "$label"');
     } catch (_) {}
     return base64DbKey;
+  }
+
+  ///*********************************************
+  /// CHAT BACKUP ON THE USER'S SSP
+  ///*********************************************
+  //
+  // A short-lived copy for moving devices: the database (already encrypted
+  // with its own key) plus that key wrapped with a key derived from the
+  // keychain key, in one file on the user's SSP. Owner-only there, one per
+  // inbox, deleted by the server after 24 hours. Format: [ChatBackupCodec].
+
+  /// The SSP refuses a file over this size (and so does the edge in front).
+  static const int chatBackupMaxBytes = 100 * 1024 * 1024;
+
+  /// Back up the chats of the key [label] to the user's SSP.
+  ///
+  /// Exports the database into [workDir] (a temp folder of the app; the file
+  /// is removed before returning), checks its size against the server's file
+  /// cap and the account's free quota, builds the backup file and uploads it.
+  /// Messaging is closed for the copy and reopened, as in
+  /// [downloadXmtpDatabase]. A new backup replaces the earlier one for the
+  /// same inbox on the server.
+  ///
+  /// Throws [ChatBackupTooLargeException], [ChatBackupQuotaException],
+  /// `SSPGateException` (no active SSP subscription) or an [Exception] with
+  /// the server's message.
+  static Future<PediaFile> backupChatsToSsp(
+    String userAddress,
+    String label,
+    String workDir, {
+    UploadProgress? onProgress,
+  }) async {
+    Log.i(_tag, '[SSP-BACKUP] start label="$label"');
+    final privateKeyHex = await exportPrivateKey(userAddress, label);
+    if (privateKeyHex == null) {
+      throw Exception('Private key not found for label: $label');
+    }
+    final privateKey = EthPrivateKey.fromHex(privateKeyHex);
+    final walletAddress = privateKey.address.eip55With0x;
+    final inboxId = (PublicOS.currentXmtpKeyLabel == label
+            ? PublicOS.clientXmtpInboxId
+            : null) ??
+        await _storedInboxId(userAddress, label);
+    if (inboxId == null || inboxId.isEmpty) {
+      throw Exception('This key is not set up for messaging on this device');
+    }
+    final base64DbKey = await exportXmtpDbKeyForLabel(userAddress, label);
+    if (base64DbKey == null) {
+      throw Exception('No database to back up: this key is not set up on this device');
+    }
+    final dbKey = base64Decode(base64DbKey);
+
+    final exportPath = '$workDir/chat-backup-$inboxId.tmp';
+    final exportFile = File(exportPath);
+    try {
+      if (await exportFile.exists()) await exportFile.delete();
+      await downloadXmtpDatabase(userAddress, label, exportPath);
+      final bundleSize = await exportFile.length();
+      Log.d(_tag, '[SSP-BACKUP] exported ${bundleSize}B');
+
+      // Both limits are checked here so the user is told before a long upload.
+      // 1 KiB of room for the header.
+      if (bundleSize + 1024 > chatBackupMaxBytes) {
+        throw ChatBackupTooLargeException(bundleSize, chatBackupMaxBytes);
+      }
+      final listing =
+          await PublicOSSsp.listPedia(kind: 'chat_backup');
+      if (listing.success && listing.data != null) {
+        // The server discounts the backup this one replaces; so do we.
+        final replacedMb = listing.data!.files
+            .where((f) => f.inboxId == inboxId.toLowerCase())
+            .fold<int>(0, (sum, f) => sum + _quotaMb(f.fileSize));
+        final q = listing.data!.quota;
+        final freeMb = q.totalMb - q.usedMb + replacedMb;
+        final needMb = _quotaMb(bundleSize + 1024);
+        Log.d(_tag, '[SSP-BACKUP] quota free=${freeMb}MB need=${needMb}MB');
+        if (needMb > freeMb) {
+          throw ChatBackupQuotaException(needMb: needMb, freeMb: freeMb);
+        }
+      } else {
+        // The upload itself answers with the real reason (quota, no
+        // subscription, no server); a failed listing must not hide it.
+        Log.w(_tag, '[SSP-BACKUP] quota read failed (${listing.error}); the upload will tell');
+      }
+
+      final file = ChatBackupCodec.pack(
+        keychainKey: privateKey.privateKey,
+        inboxId: inboxId,
+        keyAddress: walletAddress,
+        dbKey: dbKey,
+        bundle: await exportFile.readAsBytes(),
+      );
+      final up = await PublicOSSsp.uploadPedia(
+        file,
+        'chat-backup-$inboxId.bin',
+        mimeType: 'application/octet-stream',
+        onProgress: onProgress,
+        data: {
+          'kind': 'chat_backup',
+          'inbox_id': inboxId.toLowerCase(),
+          'key_address': walletAddress.toLowerCase(),
+        },
+      );
+      if (!up.success || up.data == null) {
+        Log.e(_tag, '[SSP-BACKUP] upload failed: ${up.error}');
+        throw Exception(up.error?['message']?.toString() ?? 'Upload failed');
+      }
+      Log.i(_tag, '[SSP-BACKUP] DONE id=${up.data!.id} expires=${up.data!.expiresAt}');
+      return up.data!;
+    } finally {
+      try {
+        if (await exportFile.exists()) await exportFile.delete();
+      } catch (_) {}
+    }
+  }
+
+  /// The megabytes the SSP charges for a file: whole megabytes, at least 1.
+  static int _quotaMb(int bytes) {
+    final mb = bytes ~/ (1024 * 1024);
+    return mb == 0 ? 1 : mb;
+  }
+
+  /// The chat backup the account's SSP holds for the key [label], or null
+  /// (none, expired, no server, offline, or the inbox id could not be found).
+  /// Needs no messaging setup on this device: it is what the "set up
+  /// messaging" dialog asks before offering a restore.
+  static Future<PediaFile?> findChatBackup(
+      String userAddress, String label) async {
+    try {
+      final privateKeyHex = await exportPrivateKey(userAddress, label);
+      if (privateKeyHex == null) return null;
+      final walletAddress =
+          EthPrivateKey.fromHex(privateKeyHex).address.eip55With0x;
+      final listing = await PublicOSSsp.listPedia(kind: 'chat_backup');
+      if (!listing.success || listing.data == null) return null;
+      final mine = listing.data!.files
+          .where((f) => f.keyAddress == walletAddress.toLowerCase())
+          .toList();
+      if (mine.isEmpty) return null;
+      // A key belongs to one inbox at a time; if an old backup of this key
+      // under another inbox is still around, the newest one wins.
+      Log.d(_tag, '[SSP-BACKUP] found ${mine.length} for $walletAddress, taking ${mine.first.id}');
+      return mine.first;
+    } catch (e) {
+      Log.w(_tag, '[SSP-BACKUP] find failed: $e');
+      return null;
+    }
+  }
+
+  /// Set up messaging for [label] from [backup] (see [findChatBackup]):
+  /// fetches it, opens it with the keychain key, and runs
+  /// [restoreXmtpBackup]. The same installation as the device that made it,
+  /// no inbox slot spent. The server copy is left for its timer.
+  ///
+  /// Throws [ChatBackupKeyException] when this key did not make the backup,
+  /// and what [restoreXmtpBackup] throws.
+  static Future<void> restoreChatBackup(
+    String userAddress,
+    String label,
+    PediaFile backup,
+    String workDir,
+  ) async {
+    Log.i(_tag, '[SSP-RESTORE] start label="$label" id=${backup.id}');
+    final privateKeyHex = await exportPrivateKey(userAddress, label);
+    if (privateKeyHex == null) {
+      throw Exception('Private key not found for label: $label');
+    }
+    // Says what actually went wrong: gone, too slow, refused, or not
+    // openable here. It used to say "no longer on the server" for all four.
+    final bytes = await PublicOSSsp.fetchPediaBytesOrThrow(backup.url);
+    Log.i(_tag, '[SSP-RESTORE] fetched ${bytes.length}B');
+    final contents = ChatBackupCodec.unpack(
+        bytes, EthPrivateKey.fromHex(privateKeyHex).privateKey);
+    Log.d(_tag, '[SSP-RESTORE] opened, bundle=${contents.bundle.length}B inbox=${contents.inboxId}');
+
+    // The name carries the inbox id: the plugin reads it from there when the
+    // id is not stamped on this device yet.
+    final bundleFile =
+        File('$workDir/xmtp-production-${contents.inboxId}.db3');
+    try {
+      await bundleFile.writeAsBytes(contents.bundle, flush: true);
+      await restoreXmtpBackup(
+          userAddress, label, bundleFile.path, base64Encode(contents.dbKey));
+    } finally {
+      try {
+        if (await bundleFile.exists()) await bundleFile.delete();
+      } catch (_) {}
+    }
+    Log.i(_tag, '[SSP-RESTORE] DONE for "$label"');
   }
 
   ///*********************************************

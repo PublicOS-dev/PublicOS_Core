@@ -260,11 +260,17 @@ String postShareLink({
       tabKey != null &&
       tabKey.isNotEmpty;
   if (hasTab) {
-    return 'https://publicos.dev/publicosAddress/$foundAtAddress/tab/'
-        '${Uri.encodeComponent(tabKey)}?post=$post$feed';
+    return '${tabShareLink(foundAtAddress: foundAtAddress, tabKey: tabKey)}'
+        '?post=$post$feed';
   }
   return 'https://publicos.dev/post?url=$post$feed';
 }
+
+/// The publicos.dev link of a profile's tab: where a feed is found. The one
+/// writer of this shape; a post link with a found-at is this plus `?post=`.
+String tabShareLink({required String foundAtAddress, required String tabKey}) =>
+    'https://publicos.dev/publicosAddress/$foundAtAddress/tab/'
+    '${Uri.encodeComponent(tabKey)}';
 
 /// Null for an unknown type, which the caller treats as "land on the profile".
 /// A closed vocabulary is the point: never guess at a type we do not ship.

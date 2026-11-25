@@ -174,6 +174,10 @@ extension PublicOSBsp on PublicOS {
   );
 
   // Domain-rights economy contracts (resolved from registry)
+  /// The publicos root org ACCOUNT (not a module), from the registry key
+  /// `PUBLICOS_ROOT_ORG`. Null until the registry answered. The one contact
+  /// that is always starred (PublicOSContacts.isAlwaysStarred).
+  static EthereumAddress? publicosRootOrgAddress;
   static EthereumAddress? accumulatorAddress;
   static EthereumAddress? domainMemoryAddress;
   static EthereumAddress? domainManagerAddress;
@@ -294,6 +298,8 @@ extension PublicOSBsp on PublicOS {
     _hexToBytes('ed22123d9f42334f7321a45c7769812aafc996f756c30a8b36e35a7e585d07e1'), // SUSPENSION_NOTICE
     // The org's vetoer.
     _hexToBytes('12168f0fa1787f6beb746d6c1092f20e45be73bdc4f9a362ee9846f04f633c98'), // ORG_CANCEL_VOTE_MEMORY
+    // An ACCOUNT, not a module: the publicos root org (starred contacts).
+    _hexToBytes('05810ce1aceda50058597c4c4d41894b554d4aecd882308de6f5e6454f3a32d8'), // PUBLICOS_ROOT_ORG
   ];
 
   /// Setters indexed by position in _moduleTypeHashes
@@ -349,6 +355,7 @@ extension PublicOSBsp on PublicOS {
     (a) => penaltiesMemoryAddress = a,
     (a) => suspensionNoticeAddress = a,
     (a) => orgCancelVoteMemoryAddress = a,
+    (a) => publicosRootOrgAddress = a,
   ];
 
   static final EthereumAddress _zeroAddress = EthereumAddress.fromHex(

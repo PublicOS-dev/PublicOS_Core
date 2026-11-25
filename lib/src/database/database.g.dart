@@ -771,6 +771,12 @@ class $ContactsTable extends Contacts with TableInfo<$ContactsTable, Contact> {
   late final GeneratedColumn<String> verifiedNftBanner =
       GeneratedColumn<String>('verified_nft_banner', aliasedName, true,
           type: DriftSqlType.string, requiredDuringInsert: false);
+  static const VerificationMeta _mainSafeMeta =
+      const VerificationMeta('mainSafe');
+  @override
+  late final GeneratedColumn<String> mainSafe = GeneratedColumn<String>(
+      'main_safe', aliasedName, true,
+      type: DriftSqlType.string, requiredDuringInsert: false);
   static const VerificationMeta _bookmarkedMeta =
       const VerificationMeta('bookmarked');
   @override
@@ -805,6 +811,7 @@ class $ContactsTable extends Contacts with TableInfo<$ContactsTable, Contact> {
         isPublicOrg,
         verifiedNftAvatar,
         verifiedNftBanner,
+        mainSafe,
         bookmarked
       ];
   @override
@@ -936,6 +943,10 @@ class $ContactsTable extends Contacts with TableInfo<$ContactsTable, Contact> {
           verifiedNftBanner.isAcceptableOrUnknown(
               data['verified_nft_banner']!, _verifiedNftBannerMeta));
     }
+    if (data.containsKey('main_safe')) {
+      context.handle(_mainSafeMeta,
+          mainSafe.isAcceptableOrUnknown(data['main_safe']!, _mainSafeMeta));
+    }
     if (data.containsKey('bookmarked')) {
       context.handle(
           _bookmarkedMeta,
@@ -996,6 +1007,8 @@ class $ContactsTable extends Contacts with TableInfo<$ContactsTable, Contact> {
           DriftSqlType.string, data['${effectivePrefix}verified_nft_avatar']),
       verifiedNftBanner: attachedDatabase.typeMapping.read(
           DriftSqlType.string, data['${effectivePrefix}verified_nft_banner']),
+      mainSafe: attachedDatabase.typeMapping
+          .read(DriftSqlType.string, data['${effectivePrefix}main_safe']),
       bookmarked: attachedDatabase.typeMapping
           .read(DriftSqlType.bool, data['${effectivePrefix}bookmarked'])!,
     );
@@ -1044,6 +1057,11 @@ class Contact extends DataClass implements Insertable<Contact> {
   final String? verifiedNftAvatar;
   final String? verifiedNftBanner;
 
+  /// The account's MainSafe address (EIP-55), kept once known.
+  /// Permanent on chain (`SafeMemory.setMainSafeData` is write-once), so it
+  /// is never re-asked and never cleared. null = not asked yet.
+  final String? mainSafe;
+
   /// User-set bookmark flag (default false). Reserved for an upcoming
   /// real-vs-searched contact distinction; not wired to UI yet.
   final bool bookmarked;
@@ -1070,6 +1088,7 @@ class Contact extends DataClass implements Insertable<Contact> {
       this.isPublicOrg,
       this.verifiedNftAvatar,
       this.verifiedNftBanner,
+      this.mainSafe,
       required this.bookmarked});
   @override
   Map<String, Expression> toColumns(bool nullToAbsent) {
@@ -1125,6 +1144,9 @@ class Contact extends DataClass implements Insertable<Contact> {
     }
     if (!nullToAbsent || verifiedNftBanner != null) {
       map['verified_nft_banner'] = Variable<String>(verifiedNftBanner);
+    }
+    if (!nullToAbsent || mainSafe != null) {
+      map['main_safe'] = Variable<String>(mainSafe);
     }
     map['bookmarked'] = Variable<bool>(bookmarked);
     return map;
@@ -1184,6 +1206,9 @@ class Contact extends DataClass implements Insertable<Contact> {
       verifiedNftBanner: verifiedNftBanner == null && nullToAbsent
           ? const Value.absent()
           : Value(verifiedNftBanner),
+      mainSafe: mainSafe == null && nullToAbsent
+          ? const Value.absent()
+          : Value(mainSafe),
       bookmarked: Value(bookmarked),
     );
   }
@@ -1219,6 +1244,7 @@ class Contact extends DataClass implements Insertable<Contact> {
           serializer.fromJson<String?>(json['verifiedNftAvatar']),
       verifiedNftBanner:
           serializer.fromJson<String?>(json['verifiedNftBanner']),
+      mainSafe: serializer.fromJson<String?>(json['mainSafe']),
       bookmarked: serializer.fromJson<bool>(json['bookmarked']),
     );
   }
@@ -1249,6 +1275,7 @@ class Contact extends DataClass implements Insertable<Contact> {
       'isPublicOrg': serializer.toJson<bool?>(isPublicOrg),
       'verifiedNftAvatar': serializer.toJson<String?>(verifiedNftAvatar),
       'verifiedNftBanner': serializer.toJson<String?>(verifiedNftBanner),
+      'mainSafe': serializer.toJson<String?>(mainSafe),
       'bookmarked': serializer.toJson<bool>(bookmarked),
     };
   }
@@ -1276,6 +1303,7 @@ class Contact extends DataClass implements Insertable<Contact> {
           Value<bool?> isPublicOrg = const Value.absent(),
           Value<String?> verifiedNftAvatar = const Value.absent(),
           Value<String?> verifiedNftBanner = const Value.absent(),
+          Value<String?> mainSafe = const Value.absent(),
           bool? bookmarked}) =>
       Contact(
         id: id ?? this.id,
@@ -1314,6 +1342,7 @@ class Contact extends DataClass implements Insertable<Contact> {
         verifiedNftBanner: verifiedNftBanner.present
             ? verifiedNftBanner.value
             : this.verifiedNftBanner,
+        mainSafe: mainSafe.present ? mainSafe.value : this.mainSafe,
         bookmarked: bookmarked ?? this.bookmarked,
       );
   Contact copyWithCompanion(ContactsCompanion data) {
@@ -1363,6 +1392,7 @@ class Contact extends DataClass implements Insertable<Contact> {
       verifiedNftBanner: data.verifiedNftBanner.present
           ? data.verifiedNftBanner.value
           : this.verifiedNftBanner,
+      mainSafe: data.mainSafe.present ? data.mainSafe.value : this.mainSafe,
       bookmarked:
           data.bookmarked.present ? data.bookmarked.value : this.bookmarked,
     );
@@ -1393,6 +1423,7 @@ class Contact extends DataClass implements Insertable<Contact> {
           ..write('isPublicOrg: $isPublicOrg, ')
           ..write('verifiedNftAvatar: $verifiedNftAvatar, ')
           ..write('verifiedNftBanner: $verifiedNftBanner, ')
+          ..write('mainSafe: $mainSafe, ')
           ..write('bookmarked: $bookmarked')
           ..write(')'))
         .toString();
@@ -1422,6 +1453,7 @@ class Contact extends DataClass implements Insertable<Contact> {
         isPublicOrg,
         verifiedNftAvatar,
         verifiedNftBanner,
+        mainSafe,
         bookmarked
       ]);
   @override
@@ -1450,6 +1482,7 @@ class Contact extends DataClass implements Insertable<Contact> {
           other.isPublicOrg == this.isPublicOrg &&
           other.verifiedNftAvatar == this.verifiedNftAvatar &&
           other.verifiedNftBanner == this.verifiedNftBanner &&
+          other.mainSafe == this.mainSafe &&
           other.bookmarked == this.bookmarked);
 }
 
@@ -1476,6 +1509,7 @@ class ContactsCompanion extends UpdateCompanion<Contact> {
   final Value<bool?> isPublicOrg;
   final Value<String?> verifiedNftAvatar;
   final Value<String?> verifiedNftBanner;
+  final Value<String?> mainSafe;
   final Value<bool> bookmarked;
   const ContactsCompanion({
     this.id = const Value.absent(),
@@ -1500,6 +1534,7 @@ class ContactsCompanion extends UpdateCompanion<Contact> {
     this.isPublicOrg = const Value.absent(),
     this.verifiedNftAvatar = const Value.absent(),
     this.verifiedNftBanner = const Value.absent(),
+    this.mainSafe = const Value.absent(),
     this.bookmarked = const Value.absent(),
   });
   ContactsCompanion.insert({
@@ -1525,6 +1560,7 @@ class ContactsCompanion extends UpdateCompanion<Contact> {
     this.isPublicOrg = const Value.absent(),
     this.verifiedNftAvatar = const Value.absent(),
     this.verifiedNftBanner = const Value.absent(),
+    this.mainSafe = const Value.absent(),
     this.bookmarked = const Value.absent(),
   })  : displayName = Value(displayName),
         updatedAt = Value(updatedAt),
@@ -1552,6 +1588,7 @@ class ContactsCompanion extends UpdateCompanion<Contact> {
     Expression<bool>? isPublicOrg,
     Expression<String>? verifiedNftAvatar,
     Expression<String>? verifiedNftBanner,
+    Expression<String>? mainSafe,
     Expression<bool>? bookmarked,
   }) {
     return RawValuesInsertable({
@@ -1580,6 +1617,7 @@ class ContactsCompanion extends UpdateCompanion<Contact> {
       if (isPublicOrg != null) 'is_public_org': isPublicOrg,
       if (verifiedNftAvatar != null) 'verified_nft_avatar': verifiedNftAvatar,
       if (verifiedNftBanner != null) 'verified_nft_banner': verifiedNftBanner,
+      if (mainSafe != null) 'main_safe': mainSafe,
       if (bookmarked != null) 'bookmarked': bookmarked,
     });
   }
@@ -1607,6 +1645,7 @@ class ContactsCompanion extends UpdateCompanion<Contact> {
       Value<bool?>? isPublicOrg,
       Value<String?>? verifiedNftAvatar,
       Value<String?>? verifiedNftBanner,
+      Value<String?>? mainSafe,
       Value<bool>? bookmarked}) {
     return ContactsCompanion(
       id: id ?? this.id,
@@ -1632,6 +1671,7 @@ class ContactsCompanion extends UpdateCompanion<Contact> {
       isPublicOrg: isPublicOrg ?? this.isPublicOrg,
       verifiedNftAvatar: verifiedNftAvatar ?? this.verifiedNftAvatar,
       verifiedNftBanner: verifiedNftBanner ?? this.verifiedNftBanner,
+      mainSafe: mainSafe ?? this.mainSafe,
       bookmarked: bookmarked ?? this.bookmarked,
     );
   }
@@ -1707,6 +1747,9 @@ class ContactsCompanion extends UpdateCompanion<Contact> {
     if (verifiedNftBanner.present) {
       map['verified_nft_banner'] = Variable<String>(verifiedNftBanner.value);
     }
+    if (mainSafe.present) {
+      map['main_safe'] = Variable<String>(mainSafe.value);
+    }
     if (bookmarked.present) {
       map['bookmarked'] = Variable<bool>(bookmarked.value);
     }
@@ -1738,6 +1781,7 @@ class ContactsCompanion extends UpdateCompanion<Contact> {
           ..write('isPublicOrg: $isPublicOrg, ')
           ..write('verifiedNftAvatar: $verifiedNftAvatar, ')
           ..write('verifiedNftBanner: $verifiedNftBanner, ')
+          ..write('mainSafe: $mainSafe, ')
           ..write('bookmarked: $bookmarked')
           ..write(')'))
         .toString();
@@ -8987,6 +9031,588 @@ class ChannelSigninPrefsCompanion extends UpdateCompanion<ChannelSigninPref> {
   }
 }
 
+class $WalletTransfersTable extends WalletTransfers
+    with TableInfo<$WalletTransfersTable, WalletTransferRow> {
+  @override
+  final GeneratedDatabase attachedDatabase;
+  final String? _alias;
+  $WalletTransfersTable(this.attachedDatabase, [this._alias]);
+  static const VerificationMeta _idMeta = const VerificationMeta('id');
+  @override
+  late final GeneratedColumn<int> id = GeneratedColumn<int>(
+      'id', aliasedName, false,
+      hasAutoIncrement: true,
+      type: DriftSqlType.int,
+      requiredDuringInsert: false,
+      defaultConstraints:
+          GeneratedColumn.constraintIsAlways('PRIMARY KEY AUTOINCREMENT'));
+  static const VerificationMeta _sessionAddressMeta =
+      const VerificationMeta('sessionAddress');
+  @override
+  late final GeneratedColumn<String> sessionAddress = GeneratedColumn<String>(
+      'session_address', aliasedName, false,
+      type: DriftSqlType.string, requiredDuringInsert: true);
+  static const VerificationMeta _chainIdMeta =
+      const VerificationMeta('chainId');
+  @override
+  late final GeneratedColumn<int> chainId = GeneratedColumn<int>(
+      'chain_id', aliasedName, false,
+      type: DriftSqlType.int, requiredDuringInsert: true);
+  static const VerificationMeta _walletMeta = const VerificationMeta('wallet');
+  @override
+  late final GeneratedColumn<String> wallet = GeneratedColumn<String>(
+      'wallet', aliasedName, false,
+      type: DriftSqlType.string, requiredDuringInsert: true);
+  static const VerificationMeta _tokenMeta = const VerificationMeta('token');
+  @override
+  late final GeneratedColumn<String> token = GeneratedColumn<String>(
+      'token', aliasedName, false,
+      type: DriftSqlType.string, requiredDuringInsert: true);
+  static const VerificationMeta _fromAddressMeta =
+      const VerificationMeta('fromAddress');
+  @override
+  late final GeneratedColumn<String> fromAddress = GeneratedColumn<String>(
+      'from_address', aliasedName, false,
+      type: DriftSqlType.string, requiredDuringInsert: true);
+  static const VerificationMeta _toAddressMeta =
+      const VerificationMeta('toAddress');
+  @override
+  late final GeneratedColumn<String> toAddress = GeneratedColumn<String>(
+      'to_address', aliasedName, false,
+      type: DriftSqlType.string, requiredDuringInsert: true);
+  static const VerificationMeta _amountMeta = const VerificationMeta('amount');
+  @override
+  late final GeneratedColumn<String> amount = GeneratedColumn<String>(
+      'amount', aliasedName, false,
+      type: DriftSqlType.string, requiredDuringInsert: true);
+  static const VerificationMeta _blockNumberMeta =
+      const VerificationMeta('blockNumber');
+  @override
+  late final GeneratedColumn<int> blockNumber = GeneratedColumn<int>(
+      'block_number', aliasedName, false,
+      type: DriftSqlType.int, requiredDuringInsert: true);
+  static const VerificationMeta _logIndexMeta =
+      const VerificationMeta('logIndex');
+  @override
+  late final GeneratedColumn<int> logIndex = GeneratedColumn<int>(
+      'log_index', aliasedName, false,
+      type: DriftSqlType.int, requiredDuringInsert: true);
+  static const VerificationMeta _txHashMeta = const VerificationMeta('txHash');
+  @override
+  late final GeneratedColumn<String> txHash = GeneratedColumn<String>(
+      'tx_hash', aliasedName, false,
+      type: DriftSqlType.string, requiredDuringInsert: true);
+  static const VerificationMeta _timestampMeta =
+      const VerificationMeta('timestamp');
+  @override
+  late final GeneratedColumn<int> timestamp = GeneratedColumn<int>(
+      'timestamp', aliasedName, false,
+      type: DriftSqlType.int, requiredDuringInsert: true);
+  @override
+  List<GeneratedColumn> get $columns => [
+        id,
+        sessionAddress,
+        chainId,
+        wallet,
+        token,
+        fromAddress,
+        toAddress,
+        amount,
+        blockNumber,
+        logIndex,
+        txHash,
+        timestamp
+      ];
+  @override
+  String get aliasedName => _alias ?? actualTableName;
+  @override
+  String get actualTableName => $name;
+  static const String $name = 'wallet_transfers';
+  @override
+  VerificationContext validateIntegrity(Insertable<WalletTransferRow> instance,
+      {bool isInserting = false}) {
+    final context = VerificationContext();
+    final data = instance.toColumns(true);
+    if (data.containsKey('id')) {
+      context.handle(_idMeta, id.isAcceptableOrUnknown(data['id']!, _idMeta));
+    }
+    if (data.containsKey('session_address')) {
+      context.handle(
+          _sessionAddressMeta,
+          sessionAddress.isAcceptableOrUnknown(
+              data['session_address']!, _sessionAddressMeta));
+    } else if (isInserting) {
+      context.missing(_sessionAddressMeta);
+    }
+    if (data.containsKey('chain_id')) {
+      context.handle(_chainIdMeta,
+          chainId.isAcceptableOrUnknown(data['chain_id']!, _chainIdMeta));
+    } else if (isInserting) {
+      context.missing(_chainIdMeta);
+    }
+    if (data.containsKey('wallet')) {
+      context.handle(_walletMeta,
+          wallet.isAcceptableOrUnknown(data['wallet']!, _walletMeta));
+    } else if (isInserting) {
+      context.missing(_walletMeta);
+    }
+    if (data.containsKey('token')) {
+      context.handle(
+          _tokenMeta, token.isAcceptableOrUnknown(data['token']!, _tokenMeta));
+    } else if (isInserting) {
+      context.missing(_tokenMeta);
+    }
+    if (data.containsKey('from_address')) {
+      context.handle(
+          _fromAddressMeta,
+          fromAddress.isAcceptableOrUnknown(
+              data['from_address']!, _fromAddressMeta));
+    } else if (isInserting) {
+      context.missing(_fromAddressMeta);
+    }
+    if (data.containsKey('to_address')) {
+      context.handle(_toAddressMeta,
+          toAddress.isAcceptableOrUnknown(data['to_address']!, _toAddressMeta));
+    } else if (isInserting) {
+      context.missing(_toAddressMeta);
+    }
+    if (data.containsKey('amount')) {
+      context.handle(_amountMeta,
+          amount.isAcceptableOrUnknown(data['amount']!, _amountMeta));
+    } else if (isInserting) {
+      context.missing(_amountMeta);
+    }
+    if (data.containsKey('block_number')) {
+      context.handle(
+          _blockNumberMeta,
+          blockNumber.isAcceptableOrUnknown(
+              data['block_number']!, _blockNumberMeta));
+    } else if (isInserting) {
+      context.missing(_blockNumberMeta);
+    }
+    if (data.containsKey('log_index')) {
+      context.handle(_logIndexMeta,
+          logIndex.isAcceptableOrUnknown(data['log_index']!, _logIndexMeta));
+    } else if (isInserting) {
+      context.missing(_logIndexMeta);
+    }
+    if (data.containsKey('tx_hash')) {
+      context.handle(_txHashMeta,
+          txHash.isAcceptableOrUnknown(data['tx_hash']!, _txHashMeta));
+    } else if (isInserting) {
+      context.missing(_txHashMeta);
+    }
+    if (data.containsKey('timestamp')) {
+      context.handle(_timestampMeta,
+          timestamp.isAcceptableOrUnknown(data['timestamp']!, _timestampMeta));
+    } else if (isInserting) {
+      context.missing(_timestampMeta);
+    }
+    return context;
+  }
+
+  @override
+  Set<GeneratedColumn> get $primaryKey => {id};
+  @override
+  List<Set<GeneratedColumn>> get uniqueKeys => [
+        {sessionAddress, chainId, wallet, txHash, logIndex},
+      ];
+  @override
+  WalletTransferRow map(Map<String, dynamic> data, {String? tablePrefix}) {
+    final effectivePrefix = tablePrefix != null ? '$tablePrefix.' : '';
+    return WalletTransferRow(
+      id: attachedDatabase.typeMapping
+          .read(DriftSqlType.int, data['${effectivePrefix}id'])!,
+      sessionAddress: attachedDatabase.typeMapping.read(
+          DriftSqlType.string, data['${effectivePrefix}session_address'])!,
+      chainId: attachedDatabase.typeMapping
+          .read(DriftSqlType.int, data['${effectivePrefix}chain_id'])!,
+      wallet: attachedDatabase.typeMapping
+          .read(DriftSqlType.string, data['${effectivePrefix}wallet'])!,
+      token: attachedDatabase.typeMapping
+          .read(DriftSqlType.string, data['${effectivePrefix}token'])!,
+      fromAddress: attachedDatabase.typeMapping
+          .read(DriftSqlType.string, data['${effectivePrefix}from_address'])!,
+      toAddress: attachedDatabase.typeMapping
+          .read(DriftSqlType.string, data['${effectivePrefix}to_address'])!,
+      amount: attachedDatabase.typeMapping
+          .read(DriftSqlType.string, data['${effectivePrefix}amount'])!,
+      blockNumber: attachedDatabase.typeMapping
+          .read(DriftSqlType.int, data['${effectivePrefix}block_number'])!,
+      logIndex: attachedDatabase.typeMapping
+          .read(DriftSqlType.int, data['${effectivePrefix}log_index'])!,
+      txHash: attachedDatabase.typeMapping
+          .read(DriftSqlType.string, data['${effectivePrefix}tx_hash'])!,
+      timestamp: attachedDatabase.typeMapping
+          .read(DriftSqlType.int, data['${effectivePrefix}timestamp'])!,
+    );
+  }
+
+  @override
+  $WalletTransfersTable createAlias(String alias) {
+    return $WalletTransfersTable(attachedDatabase, alias);
+  }
+}
+
+class WalletTransferRow extends DataClass
+    implements Insertable<WalletTransferRow> {
+  final int id;
+  final String sessionAddress;
+  final int chainId;
+  final String wallet;
+  final String token;
+  final String fromAddress;
+  final String toAddress;
+  final String amount;
+  final int blockNumber;
+  final int logIndex;
+  final String txHash;
+  final int timestamp;
+  const WalletTransferRow(
+      {required this.id,
+      required this.sessionAddress,
+      required this.chainId,
+      required this.wallet,
+      required this.token,
+      required this.fromAddress,
+      required this.toAddress,
+      required this.amount,
+      required this.blockNumber,
+      required this.logIndex,
+      required this.txHash,
+      required this.timestamp});
+  @override
+  Map<String, Expression> toColumns(bool nullToAbsent) {
+    final map = <String, Expression>{};
+    map['id'] = Variable<int>(id);
+    map['session_address'] = Variable<String>(sessionAddress);
+    map['chain_id'] = Variable<int>(chainId);
+    map['wallet'] = Variable<String>(wallet);
+    map['token'] = Variable<String>(token);
+    map['from_address'] = Variable<String>(fromAddress);
+    map['to_address'] = Variable<String>(toAddress);
+    map['amount'] = Variable<String>(amount);
+    map['block_number'] = Variable<int>(blockNumber);
+    map['log_index'] = Variable<int>(logIndex);
+    map['tx_hash'] = Variable<String>(txHash);
+    map['timestamp'] = Variable<int>(timestamp);
+    return map;
+  }
+
+  WalletTransfersCompanion toCompanion(bool nullToAbsent) {
+    return WalletTransfersCompanion(
+      id: Value(id),
+      sessionAddress: Value(sessionAddress),
+      chainId: Value(chainId),
+      wallet: Value(wallet),
+      token: Value(token),
+      fromAddress: Value(fromAddress),
+      toAddress: Value(toAddress),
+      amount: Value(amount),
+      blockNumber: Value(blockNumber),
+      logIndex: Value(logIndex),
+      txHash: Value(txHash),
+      timestamp: Value(timestamp),
+    );
+  }
+
+  factory WalletTransferRow.fromJson(Map<String, dynamic> json,
+      {ValueSerializer? serializer}) {
+    serializer ??= driftRuntimeOptions.defaultSerializer;
+    return WalletTransferRow(
+      id: serializer.fromJson<int>(json['id']),
+      sessionAddress: serializer.fromJson<String>(json['sessionAddress']),
+      chainId: serializer.fromJson<int>(json['chainId']),
+      wallet: serializer.fromJson<String>(json['wallet']),
+      token: serializer.fromJson<String>(json['token']),
+      fromAddress: serializer.fromJson<String>(json['fromAddress']),
+      toAddress: serializer.fromJson<String>(json['toAddress']),
+      amount: serializer.fromJson<String>(json['amount']),
+      blockNumber: serializer.fromJson<int>(json['blockNumber']),
+      logIndex: serializer.fromJson<int>(json['logIndex']),
+      txHash: serializer.fromJson<String>(json['txHash']),
+      timestamp: serializer.fromJson<int>(json['timestamp']),
+    );
+  }
+  @override
+  Map<String, dynamic> toJson({ValueSerializer? serializer}) {
+    serializer ??= driftRuntimeOptions.defaultSerializer;
+    return <String, dynamic>{
+      'id': serializer.toJson<int>(id),
+      'sessionAddress': serializer.toJson<String>(sessionAddress),
+      'chainId': serializer.toJson<int>(chainId),
+      'wallet': serializer.toJson<String>(wallet),
+      'token': serializer.toJson<String>(token),
+      'fromAddress': serializer.toJson<String>(fromAddress),
+      'toAddress': serializer.toJson<String>(toAddress),
+      'amount': serializer.toJson<String>(amount),
+      'blockNumber': serializer.toJson<int>(blockNumber),
+      'logIndex': serializer.toJson<int>(logIndex),
+      'txHash': serializer.toJson<String>(txHash),
+      'timestamp': serializer.toJson<int>(timestamp),
+    };
+  }
+
+  WalletTransferRow copyWith(
+          {int? id,
+          String? sessionAddress,
+          int? chainId,
+          String? wallet,
+          String? token,
+          String? fromAddress,
+          String? toAddress,
+          String? amount,
+          int? blockNumber,
+          int? logIndex,
+          String? txHash,
+          int? timestamp}) =>
+      WalletTransferRow(
+        id: id ?? this.id,
+        sessionAddress: sessionAddress ?? this.sessionAddress,
+        chainId: chainId ?? this.chainId,
+        wallet: wallet ?? this.wallet,
+        token: token ?? this.token,
+        fromAddress: fromAddress ?? this.fromAddress,
+        toAddress: toAddress ?? this.toAddress,
+        amount: amount ?? this.amount,
+        blockNumber: blockNumber ?? this.blockNumber,
+        logIndex: logIndex ?? this.logIndex,
+        txHash: txHash ?? this.txHash,
+        timestamp: timestamp ?? this.timestamp,
+      );
+  WalletTransferRow copyWithCompanion(WalletTransfersCompanion data) {
+    return WalletTransferRow(
+      id: data.id.present ? data.id.value : this.id,
+      sessionAddress: data.sessionAddress.present
+          ? data.sessionAddress.value
+          : this.sessionAddress,
+      chainId: data.chainId.present ? data.chainId.value : this.chainId,
+      wallet: data.wallet.present ? data.wallet.value : this.wallet,
+      token: data.token.present ? data.token.value : this.token,
+      fromAddress:
+          data.fromAddress.present ? data.fromAddress.value : this.fromAddress,
+      toAddress: data.toAddress.present ? data.toAddress.value : this.toAddress,
+      amount: data.amount.present ? data.amount.value : this.amount,
+      blockNumber:
+          data.blockNumber.present ? data.blockNumber.value : this.blockNumber,
+      logIndex: data.logIndex.present ? data.logIndex.value : this.logIndex,
+      txHash: data.txHash.present ? data.txHash.value : this.txHash,
+      timestamp: data.timestamp.present ? data.timestamp.value : this.timestamp,
+    );
+  }
+
+  @override
+  String toString() {
+    return (StringBuffer('WalletTransferRow(')
+          ..write('id: $id, ')
+          ..write('sessionAddress: $sessionAddress, ')
+          ..write('chainId: $chainId, ')
+          ..write('wallet: $wallet, ')
+          ..write('token: $token, ')
+          ..write('fromAddress: $fromAddress, ')
+          ..write('toAddress: $toAddress, ')
+          ..write('amount: $amount, ')
+          ..write('blockNumber: $blockNumber, ')
+          ..write('logIndex: $logIndex, ')
+          ..write('txHash: $txHash, ')
+          ..write('timestamp: $timestamp')
+          ..write(')'))
+        .toString();
+  }
+
+  @override
+  int get hashCode => Object.hash(id, sessionAddress, chainId, wallet, token,
+      fromAddress, toAddress, amount, blockNumber, logIndex, txHash, timestamp);
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      (other is WalletTransferRow &&
+          other.id == this.id &&
+          other.sessionAddress == this.sessionAddress &&
+          other.chainId == this.chainId &&
+          other.wallet == this.wallet &&
+          other.token == this.token &&
+          other.fromAddress == this.fromAddress &&
+          other.toAddress == this.toAddress &&
+          other.amount == this.amount &&
+          other.blockNumber == this.blockNumber &&
+          other.logIndex == this.logIndex &&
+          other.txHash == this.txHash &&
+          other.timestamp == this.timestamp);
+}
+
+class WalletTransfersCompanion extends UpdateCompanion<WalletTransferRow> {
+  final Value<int> id;
+  final Value<String> sessionAddress;
+  final Value<int> chainId;
+  final Value<String> wallet;
+  final Value<String> token;
+  final Value<String> fromAddress;
+  final Value<String> toAddress;
+  final Value<String> amount;
+  final Value<int> blockNumber;
+  final Value<int> logIndex;
+  final Value<String> txHash;
+  final Value<int> timestamp;
+  const WalletTransfersCompanion({
+    this.id = const Value.absent(),
+    this.sessionAddress = const Value.absent(),
+    this.chainId = const Value.absent(),
+    this.wallet = const Value.absent(),
+    this.token = const Value.absent(),
+    this.fromAddress = const Value.absent(),
+    this.toAddress = const Value.absent(),
+    this.amount = const Value.absent(),
+    this.blockNumber = const Value.absent(),
+    this.logIndex = const Value.absent(),
+    this.txHash = const Value.absent(),
+    this.timestamp = const Value.absent(),
+  });
+  WalletTransfersCompanion.insert({
+    this.id = const Value.absent(),
+    required String sessionAddress,
+    required int chainId,
+    required String wallet,
+    required String token,
+    required String fromAddress,
+    required String toAddress,
+    required String amount,
+    required int blockNumber,
+    required int logIndex,
+    required String txHash,
+    required int timestamp,
+  })  : sessionAddress = Value(sessionAddress),
+        chainId = Value(chainId),
+        wallet = Value(wallet),
+        token = Value(token),
+        fromAddress = Value(fromAddress),
+        toAddress = Value(toAddress),
+        amount = Value(amount),
+        blockNumber = Value(blockNumber),
+        logIndex = Value(logIndex),
+        txHash = Value(txHash),
+        timestamp = Value(timestamp);
+  static Insertable<WalletTransferRow> custom({
+    Expression<int>? id,
+    Expression<String>? sessionAddress,
+    Expression<int>? chainId,
+    Expression<String>? wallet,
+    Expression<String>? token,
+    Expression<String>? fromAddress,
+    Expression<String>? toAddress,
+    Expression<String>? amount,
+    Expression<int>? blockNumber,
+    Expression<int>? logIndex,
+    Expression<String>? txHash,
+    Expression<int>? timestamp,
+  }) {
+    return RawValuesInsertable({
+      if (id != null) 'id': id,
+      if (sessionAddress != null) 'session_address': sessionAddress,
+      if (chainId != null) 'chain_id': chainId,
+      if (wallet != null) 'wallet': wallet,
+      if (token != null) 'token': token,
+      if (fromAddress != null) 'from_address': fromAddress,
+      if (toAddress != null) 'to_address': toAddress,
+      if (amount != null) 'amount': amount,
+      if (blockNumber != null) 'block_number': blockNumber,
+      if (logIndex != null) 'log_index': logIndex,
+      if (txHash != null) 'tx_hash': txHash,
+      if (timestamp != null) 'timestamp': timestamp,
+    });
+  }
+
+  WalletTransfersCompanion copyWith(
+      {Value<int>? id,
+      Value<String>? sessionAddress,
+      Value<int>? chainId,
+      Value<String>? wallet,
+      Value<String>? token,
+      Value<String>? fromAddress,
+      Value<String>? toAddress,
+      Value<String>? amount,
+      Value<int>? blockNumber,
+      Value<int>? logIndex,
+      Value<String>? txHash,
+      Value<int>? timestamp}) {
+    return WalletTransfersCompanion(
+      id: id ?? this.id,
+      sessionAddress: sessionAddress ?? this.sessionAddress,
+      chainId: chainId ?? this.chainId,
+      wallet: wallet ?? this.wallet,
+      token: token ?? this.token,
+      fromAddress: fromAddress ?? this.fromAddress,
+      toAddress: toAddress ?? this.toAddress,
+      amount: amount ?? this.amount,
+      blockNumber: blockNumber ?? this.blockNumber,
+      logIndex: logIndex ?? this.logIndex,
+      txHash: txHash ?? this.txHash,
+      timestamp: timestamp ?? this.timestamp,
+    );
+  }
+
+  @override
+  Map<String, Expression> toColumns(bool nullToAbsent) {
+    final map = <String, Expression>{};
+    if (id.present) {
+      map['id'] = Variable<int>(id.value);
+    }
+    if (sessionAddress.present) {
+      map['session_address'] = Variable<String>(sessionAddress.value);
+    }
+    if (chainId.present) {
+      map['chain_id'] = Variable<int>(chainId.value);
+    }
+    if (wallet.present) {
+      map['wallet'] = Variable<String>(wallet.value);
+    }
+    if (token.present) {
+      map['token'] = Variable<String>(token.value);
+    }
+    if (fromAddress.present) {
+      map['from_address'] = Variable<String>(fromAddress.value);
+    }
+    if (toAddress.present) {
+      map['to_address'] = Variable<String>(toAddress.value);
+    }
+    if (amount.present) {
+      map['amount'] = Variable<String>(amount.value);
+    }
+    if (blockNumber.present) {
+      map['block_number'] = Variable<int>(blockNumber.value);
+    }
+    if (logIndex.present) {
+      map['log_index'] = Variable<int>(logIndex.value);
+    }
+    if (txHash.present) {
+      map['tx_hash'] = Variable<String>(txHash.value);
+    }
+    if (timestamp.present) {
+      map['timestamp'] = Variable<int>(timestamp.value);
+    }
+    return map;
+  }
+
+  @override
+  String toString() {
+    return (StringBuffer('WalletTransfersCompanion(')
+          ..write('id: $id, ')
+          ..write('sessionAddress: $sessionAddress, ')
+          ..write('chainId: $chainId, ')
+          ..write('wallet: $wallet, ')
+          ..write('token: $token, ')
+          ..write('fromAddress: $fromAddress, ')
+          ..write('toAddress: $toAddress, ')
+          ..write('amount: $amount, ')
+          ..write('blockNumber: $blockNumber, ')
+          ..write('logIndex: $logIndex, ')
+          ..write('txHash: $txHash, ')
+          ..write('timestamp: $timestamp')
+          ..write(')'))
+        .toString();
+  }
+}
+
 abstract class _$AppDatabase extends GeneratedDatabase {
   _$AppDatabase(QueryExecutor e) : super(e);
   $AppDatabaseManager get managers => $AppDatabaseManager(this);
@@ -9012,6 +9638,10 @@ abstract class _$AppDatabase extends GeneratedDatabase {
   late final $MutedChannelsTable mutedChannels = $MutedChannelsTable(this);
   late final $ChannelSigninPrefsTable channelSigninPrefs =
       $ChannelSigninPrefsTable(this);
+  late final $WalletTransfersTable walletTransfers =
+      $WalletTransfersTable(this);
+  late final Index walletTransfersNewest = Index('wallet_transfers_newest',
+      'CREATE INDEX wallet_transfers_newest ON wallet_transfers (session_address, chain_id, wallet, block_number, log_index)');
   @override
   Iterable<TableInfo<Table, Object?>> get allTables =>
       allSchemaEntities.whereType<TableInfo<Table, Object?>>();
@@ -9034,7 +9664,9 @@ abstract class _$AppDatabase extends GeneratedDatabase {
         connectedSites,
         followedAccounts,
         mutedChannels,
-        channelSigninPrefs
+        channelSigninPrefs,
+        walletTransfers,
+        walletTransfersNewest
       ];
   @override
   StreamQueryUpdateRules get streamUpdateRules => const StreamQueryUpdateRules(
@@ -9359,6 +9991,7 @@ typedef $$ContactsTableCreateCompanionBuilder = ContactsCompanion Function({
   Value<bool?> isPublicOrg,
   Value<String?> verifiedNftAvatar,
   Value<String?> verifiedNftBanner,
+  Value<String?> mainSafe,
   Value<bool> bookmarked,
 });
 typedef $$ContactsTableUpdateCompanionBuilder = ContactsCompanion Function({
@@ -9384,6 +10017,7 @@ typedef $$ContactsTableUpdateCompanionBuilder = ContactsCompanion Function({
   Value<bool?> isPublicOrg,
   Value<String?> verifiedNftAvatar,
   Value<String?> verifiedNftBanner,
+  Value<String?> mainSafe,
   Value<bool> bookmarked,
 });
 
@@ -9470,6 +10104,9 @@ class $$ContactsTableFilterComposer
   ColumnFilters<String> get verifiedNftBanner => $composableBuilder(
       column: $table.verifiedNftBanner,
       builder: (column) => ColumnFilters(column));
+
+  ColumnFilters<String> get mainSafe => $composableBuilder(
+      column: $table.mainSafe, builder: (column) => ColumnFilters(column));
 
   ColumnFilters<bool> get bookmarked => $composableBuilder(
       column: $table.bookmarked, builder: (column) => ColumnFilters(column));
@@ -9560,6 +10197,9 @@ class $$ContactsTableOrderingComposer
       column: $table.verifiedNftBanner,
       builder: (column) => ColumnOrderings(column));
 
+  ColumnOrderings<String> get mainSafe => $composableBuilder(
+      column: $table.mainSafe, builder: (column) => ColumnOrderings(column));
+
   ColumnOrderings<bool> get bookmarked => $composableBuilder(
       column: $table.bookmarked, builder: (column) => ColumnOrderings(column));
 }
@@ -9639,6 +10279,9 @@ class $$ContactsTableAnnotationComposer
   GeneratedColumn<String> get verifiedNftBanner => $composableBuilder(
       column: $table.verifiedNftBanner, builder: (column) => column);
 
+  GeneratedColumn<String> get mainSafe =>
+      $composableBuilder(column: $table.mainSafe, builder: (column) => column);
+
   GeneratedColumn<bool> get bookmarked => $composableBuilder(
       column: $table.bookmarked, builder: (column) => column);
 }
@@ -9688,6 +10331,7 @@ class $$ContactsTableTableManager extends RootTableManager<
             Value<bool?> isPublicOrg = const Value.absent(),
             Value<String?> verifiedNftAvatar = const Value.absent(),
             Value<String?> verifiedNftBanner = const Value.absent(),
+            Value<String?> mainSafe = const Value.absent(),
             Value<bool> bookmarked = const Value.absent(),
           }) =>
               ContactsCompanion(
@@ -9713,6 +10357,7 @@ class $$ContactsTableTableManager extends RootTableManager<
             isPublicOrg: isPublicOrg,
             verifiedNftAvatar: verifiedNftAvatar,
             verifiedNftBanner: verifiedNftBanner,
+            mainSafe: mainSafe,
             bookmarked: bookmarked,
           ),
           createCompanionCallback: ({
@@ -9738,6 +10383,7 @@ class $$ContactsTableTableManager extends RootTableManager<
             Value<bool?> isPublicOrg = const Value.absent(),
             Value<String?> verifiedNftAvatar = const Value.absent(),
             Value<String?> verifiedNftBanner = const Value.absent(),
+            Value<String?> mainSafe = const Value.absent(),
             Value<bool> bookmarked = const Value.absent(),
           }) =>
               ContactsCompanion.insert(
@@ -9763,6 +10409,7 @@ class $$ContactsTableTableManager extends RootTableManager<
             isPublicOrg: isPublicOrg,
             verifiedNftAvatar: verifiedNftAvatar,
             verifiedNftBanner: verifiedNftBanner,
+            mainSafe: mainSafe,
             bookmarked: bookmarked,
           ),
           withReferenceMapper: (p0) => p0
@@ -13848,6 +14495,281 @@ typedef $$ChannelSigninPrefsTableProcessedTableManager = ProcessedTableManager<
     ),
     ChannelSigninPref,
     PrefetchHooks Function()>;
+typedef $$WalletTransfersTableCreateCompanionBuilder = WalletTransfersCompanion
+    Function({
+  Value<int> id,
+  required String sessionAddress,
+  required int chainId,
+  required String wallet,
+  required String token,
+  required String fromAddress,
+  required String toAddress,
+  required String amount,
+  required int blockNumber,
+  required int logIndex,
+  required String txHash,
+  required int timestamp,
+});
+typedef $$WalletTransfersTableUpdateCompanionBuilder = WalletTransfersCompanion
+    Function({
+  Value<int> id,
+  Value<String> sessionAddress,
+  Value<int> chainId,
+  Value<String> wallet,
+  Value<String> token,
+  Value<String> fromAddress,
+  Value<String> toAddress,
+  Value<String> amount,
+  Value<int> blockNumber,
+  Value<int> logIndex,
+  Value<String> txHash,
+  Value<int> timestamp,
+});
+
+class $$WalletTransfersTableFilterComposer
+    extends Composer<_$AppDatabase, $WalletTransfersTable> {
+  $$WalletTransfersTableFilterComposer({
+    required super.$db,
+    required super.$table,
+    super.joinBuilder,
+    super.$addJoinBuilderToRootComposer,
+    super.$removeJoinBuilderFromRootComposer,
+  });
+  ColumnFilters<int> get id => $composableBuilder(
+      column: $table.id, builder: (column) => ColumnFilters(column));
+
+  ColumnFilters<String> get sessionAddress => $composableBuilder(
+      column: $table.sessionAddress,
+      builder: (column) => ColumnFilters(column));
+
+  ColumnFilters<int> get chainId => $composableBuilder(
+      column: $table.chainId, builder: (column) => ColumnFilters(column));
+
+  ColumnFilters<String> get wallet => $composableBuilder(
+      column: $table.wallet, builder: (column) => ColumnFilters(column));
+
+  ColumnFilters<String> get token => $composableBuilder(
+      column: $table.token, builder: (column) => ColumnFilters(column));
+
+  ColumnFilters<String> get fromAddress => $composableBuilder(
+      column: $table.fromAddress, builder: (column) => ColumnFilters(column));
+
+  ColumnFilters<String> get toAddress => $composableBuilder(
+      column: $table.toAddress, builder: (column) => ColumnFilters(column));
+
+  ColumnFilters<String> get amount => $composableBuilder(
+      column: $table.amount, builder: (column) => ColumnFilters(column));
+
+  ColumnFilters<int> get blockNumber => $composableBuilder(
+      column: $table.blockNumber, builder: (column) => ColumnFilters(column));
+
+  ColumnFilters<int> get logIndex => $composableBuilder(
+      column: $table.logIndex, builder: (column) => ColumnFilters(column));
+
+  ColumnFilters<String> get txHash => $composableBuilder(
+      column: $table.txHash, builder: (column) => ColumnFilters(column));
+
+  ColumnFilters<int> get timestamp => $composableBuilder(
+      column: $table.timestamp, builder: (column) => ColumnFilters(column));
+}
+
+class $$WalletTransfersTableOrderingComposer
+    extends Composer<_$AppDatabase, $WalletTransfersTable> {
+  $$WalletTransfersTableOrderingComposer({
+    required super.$db,
+    required super.$table,
+    super.joinBuilder,
+    super.$addJoinBuilderToRootComposer,
+    super.$removeJoinBuilderFromRootComposer,
+  });
+  ColumnOrderings<int> get id => $composableBuilder(
+      column: $table.id, builder: (column) => ColumnOrderings(column));
+
+  ColumnOrderings<String> get sessionAddress => $composableBuilder(
+      column: $table.sessionAddress,
+      builder: (column) => ColumnOrderings(column));
+
+  ColumnOrderings<int> get chainId => $composableBuilder(
+      column: $table.chainId, builder: (column) => ColumnOrderings(column));
+
+  ColumnOrderings<String> get wallet => $composableBuilder(
+      column: $table.wallet, builder: (column) => ColumnOrderings(column));
+
+  ColumnOrderings<String> get token => $composableBuilder(
+      column: $table.token, builder: (column) => ColumnOrderings(column));
+
+  ColumnOrderings<String> get fromAddress => $composableBuilder(
+      column: $table.fromAddress, builder: (column) => ColumnOrderings(column));
+
+  ColumnOrderings<String> get toAddress => $composableBuilder(
+      column: $table.toAddress, builder: (column) => ColumnOrderings(column));
+
+  ColumnOrderings<String> get amount => $composableBuilder(
+      column: $table.amount, builder: (column) => ColumnOrderings(column));
+
+  ColumnOrderings<int> get blockNumber => $composableBuilder(
+      column: $table.blockNumber, builder: (column) => ColumnOrderings(column));
+
+  ColumnOrderings<int> get logIndex => $composableBuilder(
+      column: $table.logIndex, builder: (column) => ColumnOrderings(column));
+
+  ColumnOrderings<String> get txHash => $composableBuilder(
+      column: $table.txHash, builder: (column) => ColumnOrderings(column));
+
+  ColumnOrderings<int> get timestamp => $composableBuilder(
+      column: $table.timestamp, builder: (column) => ColumnOrderings(column));
+}
+
+class $$WalletTransfersTableAnnotationComposer
+    extends Composer<_$AppDatabase, $WalletTransfersTable> {
+  $$WalletTransfersTableAnnotationComposer({
+    required super.$db,
+    required super.$table,
+    super.joinBuilder,
+    super.$addJoinBuilderToRootComposer,
+    super.$removeJoinBuilderFromRootComposer,
+  });
+  GeneratedColumn<int> get id =>
+      $composableBuilder(column: $table.id, builder: (column) => column);
+
+  GeneratedColumn<String> get sessionAddress => $composableBuilder(
+      column: $table.sessionAddress, builder: (column) => column);
+
+  GeneratedColumn<int> get chainId =>
+      $composableBuilder(column: $table.chainId, builder: (column) => column);
+
+  GeneratedColumn<String> get wallet =>
+      $composableBuilder(column: $table.wallet, builder: (column) => column);
+
+  GeneratedColumn<String> get token =>
+      $composableBuilder(column: $table.token, builder: (column) => column);
+
+  GeneratedColumn<String> get fromAddress => $composableBuilder(
+      column: $table.fromAddress, builder: (column) => column);
+
+  GeneratedColumn<String> get toAddress =>
+      $composableBuilder(column: $table.toAddress, builder: (column) => column);
+
+  GeneratedColumn<String> get amount =>
+      $composableBuilder(column: $table.amount, builder: (column) => column);
+
+  GeneratedColumn<int> get blockNumber => $composableBuilder(
+      column: $table.blockNumber, builder: (column) => column);
+
+  GeneratedColumn<int> get logIndex =>
+      $composableBuilder(column: $table.logIndex, builder: (column) => column);
+
+  GeneratedColumn<String> get txHash =>
+      $composableBuilder(column: $table.txHash, builder: (column) => column);
+
+  GeneratedColumn<int> get timestamp =>
+      $composableBuilder(column: $table.timestamp, builder: (column) => column);
+}
+
+class $$WalletTransfersTableTableManager extends RootTableManager<
+    _$AppDatabase,
+    $WalletTransfersTable,
+    WalletTransferRow,
+    $$WalletTransfersTableFilterComposer,
+    $$WalletTransfersTableOrderingComposer,
+    $$WalletTransfersTableAnnotationComposer,
+    $$WalletTransfersTableCreateCompanionBuilder,
+    $$WalletTransfersTableUpdateCompanionBuilder,
+    (
+      WalletTransferRow,
+      BaseReferences<_$AppDatabase, $WalletTransfersTable, WalletTransferRow>
+    ),
+    WalletTransferRow,
+    PrefetchHooks Function()> {
+  $$WalletTransfersTableTableManager(
+      _$AppDatabase db, $WalletTransfersTable table)
+      : super(TableManagerState(
+          db: db,
+          table: table,
+          createFilteringComposer: () =>
+              $$WalletTransfersTableFilterComposer($db: db, $table: table),
+          createOrderingComposer: () =>
+              $$WalletTransfersTableOrderingComposer($db: db, $table: table),
+          createComputedFieldComposer: () =>
+              $$WalletTransfersTableAnnotationComposer($db: db, $table: table),
+          updateCompanionCallback: ({
+            Value<int> id = const Value.absent(),
+            Value<String> sessionAddress = const Value.absent(),
+            Value<int> chainId = const Value.absent(),
+            Value<String> wallet = const Value.absent(),
+            Value<String> token = const Value.absent(),
+            Value<String> fromAddress = const Value.absent(),
+            Value<String> toAddress = const Value.absent(),
+            Value<String> amount = const Value.absent(),
+            Value<int> blockNumber = const Value.absent(),
+            Value<int> logIndex = const Value.absent(),
+            Value<String> txHash = const Value.absent(),
+            Value<int> timestamp = const Value.absent(),
+          }) =>
+              WalletTransfersCompanion(
+            id: id,
+            sessionAddress: sessionAddress,
+            chainId: chainId,
+            wallet: wallet,
+            token: token,
+            fromAddress: fromAddress,
+            toAddress: toAddress,
+            amount: amount,
+            blockNumber: blockNumber,
+            logIndex: logIndex,
+            txHash: txHash,
+            timestamp: timestamp,
+          ),
+          createCompanionCallback: ({
+            Value<int> id = const Value.absent(),
+            required String sessionAddress,
+            required int chainId,
+            required String wallet,
+            required String token,
+            required String fromAddress,
+            required String toAddress,
+            required String amount,
+            required int blockNumber,
+            required int logIndex,
+            required String txHash,
+            required int timestamp,
+          }) =>
+              WalletTransfersCompanion.insert(
+            id: id,
+            sessionAddress: sessionAddress,
+            chainId: chainId,
+            wallet: wallet,
+            token: token,
+            fromAddress: fromAddress,
+            toAddress: toAddress,
+            amount: amount,
+            blockNumber: blockNumber,
+            logIndex: logIndex,
+            txHash: txHash,
+            timestamp: timestamp,
+          ),
+          withReferenceMapper: (p0) => p0
+              .map((e) => (e.readTable(table), BaseReferences(db, table, e)))
+              .toList(),
+          prefetchHooksCallback: null,
+        ));
+}
+
+typedef $$WalletTransfersTableProcessedTableManager = ProcessedTableManager<
+    _$AppDatabase,
+    $WalletTransfersTable,
+    WalletTransferRow,
+    $$WalletTransfersTableFilterComposer,
+    $$WalletTransfersTableOrderingComposer,
+    $$WalletTransfersTableAnnotationComposer,
+    $$WalletTransfersTableCreateCompanionBuilder,
+    $$WalletTransfersTableUpdateCompanionBuilder,
+    (
+      WalletTransferRow,
+      BaseReferences<_$AppDatabase, $WalletTransfersTable, WalletTransferRow>
+    ),
+    WalletTransferRow,
+    PrefetchHooks Function()>;
 
 class $AppDatabaseManager {
   final _$AppDatabase _db;
@@ -13888,4 +14810,6 @@ class $AppDatabaseManager {
       $$MutedChannelsTableTableManager(_db, _db.mutedChannels);
   $$ChannelSigninPrefsTableTableManager get channelSigninPrefs =>
       $$ChannelSigninPrefsTableTableManager(_db, _db.channelSigninPrefs);
+  $$WalletTransfersTableTableManager get walletTransfers =>
+      $$WalletTransfersTableTableManager(_db, _db.walletTransfers);
 }

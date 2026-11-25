@@ -83,6 +83,10 @@ extension PublicOSWalletActivity on PublicOS {
   /// with another network's block height.
   static String cursorKey(int chainId) => 'wallet_last_block_$chainId';
 
+  /// The chain's head at this device's first wallet sweep: transfers at or
+  /// below it are history (stored read, never announced). See [_sweepChain].
+  static String coldUntilKey(int chainId) => 'wallet_cold_until_$chainId';
+
   // ---------------------------------------------------------------------------
   // Orchestration
   // ---------------------------------------------------------------------------
@@ -171,9 +175,16 @@ extension PublicOSWalletActivity on PublicOS {
 
     final head = await (chain.client ?? PublicOS.web3Client).getBlockNumber();
     var fromBlock = await _readCursor(chainId);
+    // Same rule as [PublicOSActivity]'s sweep: the first sweep on
+    // a device fills the list and announces nothing. The head of that moment
+    // is remembered per chain; transfers at or below it are stored read and
+    // never handed back as fresh, whichever caller sweeps first.
+    var coldUntil = await _readBlock(coldUntilKey(chainId));
     if (fromBlock <= 0) {
       fromBlock = head - coldStartLookback;
       if (fromBlock < 0) fromBlock = 0;
+      coldUntil = head;
+      await _writeBlock(coldUntilKey(chainId), head);
     }
     if (fromBlock > head) return fresh;
 
@@ -196,9 +207,14 @@ extension PublicOSWalletActivity on PublicOS {
 
       if (events.isNotEmpty) {
         await PublicOS.database.insertActivityEvents(
-          events.map((e) => _toCompanion(e, sessionAddr)).toList(),
+          events.map((e) {
+            final row = _toCompanion(e, sessionAddr);
+            return e.blockNumber <= coldUntil
+                ? row.copyWith(isRead: const Value(true))
+                : row;
+          }).toList(),
         );
-        fresh.addAll(events);
+        fresh.addAll(events.where((e) => e.blockNumber > coldUntil));
         Log.i(
           _tag,
           'chain $chainId: ${events.length} transfers '
@@ -439,18 +455,22 @@ extension PublicOSWalletActivity on PublicOS {
     Log.i(_tag, 'wallet sweep cursors reset');
   }
 
-  static Future<int> _readCursor(int chainId) async {
+  static Future<int> _readCursor(int chainId) => _readBlock(cursorKey(chainId));
+
+  static Future<void> _writeCursor(int chainId, int block) =>
+      _writeBlock(cursorKey(chainId), block);
+
+  static Future<int> _readBlock(String key) async {
     try {
-      final rec = await PublicOSSettings.getSetting(cursorKey(chainId));
+      final rec = await PublicOSSettings.getSetting(key);
       return int.tryParse(rec?.value ?? '') ?? 0;
     } catch (_) {
       return 0;
     }
   }
 
-  static Future<void> _writeCursor(int chainId, int block) async {
+  static Future<void> _writeBlock(String key, int block) async {
     try {
-      final key = cursorKey(chainId);
       await PublicOSSettings.setSetting(
         key,
         Record.asSettings(
@@ -460,7 +480,7 @@ extension PublicOSWalletActivity on PublicOS {
         ),
       );
     } catch (e) {
-      Log.w(_tag, 'cursor write failed (chain $chainId): $e');
+      Log.w(_tag, 'cursor write failed ($key): $e');
     }
   }
 

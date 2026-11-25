@@ -1,6 +1,6 @@
 import 'dart:convert';
 
-import 'package:flutter/foundation.dart' show compute, debugPrint;
+import 'package:flutter/foundation.dart' show debugPrint;
 import 'package:wallet/wallet.dart' show EthereumAddress;
 
 import 'package:publicos_core/src/core/extensions/publicos_bsp.dart';
@@ -71,7 +71,8 @@ class PostVerificationResult {
 ///     served, as parsed values (`14` equals `14.0`, key order and escaping
 ///     do not matter): `type`, `title`, `text`, `summary`, `link`,
 ///     `hero_media`, `support_media`, `audio`, `sensitive`,
-///     `date_published`, `author`, `quote`, `in_reply_to`, `target_url`;
+///     `date_published`, `author`, `quote`, `in_reply_to`, `target_url`,
+///     and `url` (the post's own address) when the object carries one;
 ///  3. ask the chain whether the signer is a session key of `author`
 ///     (`AccountManager.getAccountAddressForSession`), cached per key.
 ///
@@ -240,7 +241,9 @@ class PostSignatureVerifier {
     if (quickState(post) == PostSignatureState.unsigned) {
       f = Future.value(verifyContent(post));
     } else {
-      f = compute(_verifyContentJson, post.toJson()).then(_checkAuthorOnChain);
+      // The kept crypto worker, not a fresh isolate per post.
+      f = PublicOSSsp.runInWorker(_verifyContentJson, post.toJson())
+          .then(_checkAuthorOnChain);
     }
     _verdicts[post] = f;
     return f;
@@ -279,7 +282,35 @@ class PostSignatureVerifier {
       return 'in_reply_to';
     }
     if (!_targetEquals(post, so['target_url'])) return 'target_url';
+    if (!_urlEquals(post, so['url'])) return 'url';
     return null;
+  }
+
+  /// `url` is the post's own address, signed by the author (since 2026-11:
+  /// the client makes the post's id, so the address is known before signing).
+  /// When the signed object carries one, it must be the address the post is
+  /// served with: a server cannot present a post signed for another place as
+  /// its own. Server name, owner and id are compared ignoring case. A signed
+  /// object with no `url` is a post signed before the change and is read as
+  /// before; a post with no address of its own has nothing to compare.
+  static bool _urlEquals(Post post, dynamic blobSide) {
+    if (blobSide == null || (blobSide is String && blobSide.isEmpty)) {
+      return true;
+    }
+    if (blobSide is! String) return false;
+    final url = post.url;
+    if (url == null || url.isEmpty) return true;
+    return _addressKey(url) == _addressKey(blobSide);
+  }
+
+  /// An address as compared: no query or fragment, no trailing slash, lower
+  /// case.
+  static String _addressKey(String url) {
+    var s = url.split('#').first.split('?').first.trim();
+    while (s.endsWith('/')) {
+      s = s.substring(0, s.length - 1);
+    }
+    return s.toLowerCase();
   }
 
   /// Text fields: null and "" are both absent (an empty value is never
@@ -372,8 +403,20 @@ class PostSignatureVerifier {
     if (url == null) return true;
     final ref = postRefOf(url);
     if (ref == null) return true;
-    final signedPath = Uri.tryParse(blobSide)?.path ?? blobSide;
+    final signed = Uri.tryParse(blobSide);
+    final signedPath = signed?.path ?? blobSide;
     final want = '/api/${ref.owner}/channels/${ref.slug}/posts';
-    return signedPath.toLowerCase() == want.toLowerCase();
+    if (signedPath.toLowerCase() != want.toLowerCase()) return false;
+    // A target written with the server's name must name the
+    // server the post lives on; a bare path (older posts) names none.
+    if (signed != null && signed.hasAuthority) {
+      final own = Uri.tryParse(url);
+      if (own != null &&
+          own.hasAuthority &&
+          own.authority.toLowerCase() != signed.authority.toLowerCase()) {
+        return false;
+      }
+    }
+    return true;
   }
 }

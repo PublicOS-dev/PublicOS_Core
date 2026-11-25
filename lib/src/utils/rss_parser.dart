@@ -48,8 +48,8 @@ class RssParser {
   /// Production leaves it null and uses the package-level `http.get`.
   static http.Client? httpClient;
 
-  /// True when [response] is the RFC 7235 envelope challenge:
-  /// 401 + `WWW-Authenticate: PublicOS-Envelope …`, or the generic
+  /// True when [response] is the RFC 7235 envelope challenge (build_spec
+  /// §4.0): 401 + `WWW-Authenticate: PublicOS-Envelope …`, or the generic
   /// ENVELOPE_MISSING body for proxies that strip the header.
   static bool _isEnvelopeChallenge(http.Response response) {
     if (response.statusCode != 401) return false;
@@ -70,7 +70,7 @@ class RssParser {
       'application/rss+xml, application/xml, text/xml';
 
   /// The plain-GET half of the fetch: the unsigned baseline, and the one
-  /// retry a failed signed attempt falls back to.
+  /// retry a failed signed attempt falls back to (D5).
   static Future<http.Response> _plainGet(
       String url, Map<String, String> conditional) {
     final headers = <String, String>{
@@ -241,8 +241,8 @@ class RssParser {
             signed.statusCode < 500;
         response = ok ? signed : await _plainGet(requestUrl, conditional);
       } else {
-        // Plain GET. A 401 challenge is a SIGNAL, never a trigger to
-        // sign — there is no silent signed retry.
+        // Plain GET. A 401 challenge is a SIGNAL now, never a trigger to
+        // sign — the silent signed retry is gone (channel_signin_redesign).
         response = await _plainGet(requestUrl, conditional);
       }
 
@@ -260,7 +260,7 @@ class RssParser {
 
       Log.d(_tag, 'HTTP response received with status: ${response.statusCode}');
 
-      // ── The sign-in signal ──────────────────────────────────────────
+      // ── The sign-in signal (D2) ──────────────────────────────────────────
       // Served: the `PublicOS-Envelope` header is the signal; its ABSENCE on
       // a served 200 of a channel URL means the channel stopped accepting
       // sign-in (a header-less 304 is "no information" — a stripping proxy
@@ -268,7 +268,7 @@ class RssParser {
       // Challenged (401): the challenge is the signal, mode `required` —
       // recorded only with a key loaded (rows are per signed-in session) and
       // surfaced TYPED so the client can ask (no decision) or lock (denied).
-      // Core never opens a dialog. Without a key the plain
+      // Core never opens a dialog (D6). Without a key the plain
       // FEED_ERROR:ENVELOPE_MISSING below keeps today's gate screen.
       // Awaited (single PK writes) so the UI's post-load row query never
       // races the write.
@@ -499,11 +499,13 @@ class RssParser {
     final owner = _nonEmpty(channel['owner']);
     final slug = _nonEmpty(channel['slug']);
     final posting = _nonEmpty(channel['posting']);
-    // A forum = more than one author: `open` (anyone who may) and
-    // `approved` (the people on its posters list). Only `owner`
-    // is a single-author feed.
-    final bool? isForumChannel =
-        posting == null ? null : (posting == 'open' || posting == 'approved');
+    // The look is the owner's choice, `channel.layout`,
+    // independent of who may post. No layout sent = feed (channelLayoutOf);
+    // no channel block at all stays "don't know" (null).
+    final layout = _nonEmpty(channel['layout']);
+    final bool? isForumChannel = posting == null && layout == null
+        ? null
+        : channelLayoutOf(layout) == ChannelLayouts.forum;
     final title = feedTitle ?? _nonEmpty(channel['title']) ?? 'PublicOS Feed';
     final description = channel['description'] as String? ?? '';
     final icon = _nonEmpty(channel['icon']);
@@ -561,6 +563,7 @@ class RssParser {
       language: language,
       version: ParsedFeed.feedV1,
       postingPolicy: posting,
+      layout: layout,
       isPrivate: access['private'] == true,
       sensitive: channel['sensitive'] == true,
       tags: tags == null || tags.isEmpty ? null : tags,
@@ -579,6 +582,7 @@ class RssParser {
         isPrivate: access['private'] == true,
         isPaid: access['paid'] == true,
         postingPolicy: posting ?? 'owner',
+        layout: layout ?? '',
         readIdentity: tier('read_identity'),
         commentIdentity: tier('comment_identity'),
         reactionIdentity: tier('reaction_identity'),
@@ -677,8 +681,8 @@ class RssParser {
       String feedLink = _extractValue(xmlData, r'<link[^>]*>(.*?)</link>') ?? feedUrl;
       String? feedImage = _extractFeedImage(xmlData);
       // Feed-level fields come from the HEAD only (before the first item /
-      // entry): otherwise a feed with no description of its own would borrow
-      // its first item's.
+      // entry): a feed with no description of its own used to borrow its
+      // first item's.
       final head = _feedHead(xmlData);
       String feedDescription =
           _extractValue(head, r'<description[^>]*>(.*?)</description>') ??

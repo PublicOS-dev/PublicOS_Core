@@ -105,15 +105,29 @@ void main() {
       expect(sameChannel(channel, permalink), isTrue);
     });
 
-    test('another server, owner casing or slug is another channel', () {
-      expect(
-          sameChannel(
-              'https://other.example/api/$owner/channels/publicos/json',
-              permalink),
-          isFalse);
+    test('the owner in other capitals is the same channel', () {
       expect(
           sameChannel(
               'https://feeds.publicos.dev/api/${owner.toLowerCase()}/channels/publicos/json',
+              permalink),
+          isTrue);
+      expect(
+          sameChannel(
+              'https://feeds.publicos.dev/api/0x${owner.substring(2).toUpperCase()}/channels/publicos/json',
+              permalink),
+          isTrue);
+      expect(feedUrlKey('https://feeds.publicos.dev/api/$owner/channels/publicos/json'),
+          'https://feeds.publicos.dev/api/${owner.toLowerCase()}/channels/publicos/json');
+      expect(feedUrlKey('https://example.com/Feed.xml'), 'https://example.com/Feed.xml');
+      // the wire spelling is not touched
+      expect(channelBaseOf('https://feeds.publicos.dev/api/$owner/channels/publicos/json'),
+          'https://feeds.publicos.dev/api/$owner/channels/publicos');
+    });
+
+    test('another server or slug is another channel', () {
+      expect(
+          sameChannel(
+              'https://other.example/api/$owner/channels/publicos/json',
               permalink),
           isFalse);
       expect(

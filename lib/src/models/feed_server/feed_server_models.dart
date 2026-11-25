@@ -172,6 +172,19 @@ class ChannelAccessEntry {
   int get hashCode => Object.hash(chainId, feedId, contract.toLowerCase());
 }
 
+/// The channel layouts (how readers' apps draw a channel), a fixed list. A
+/// value this build does not know is drawn as a feed.
+class ChannelLayouts {
+  static const String feed = 'feed';
+  static const String forum = 'forum';
+  static const List<String> all = [feed, forum];
+}
+
+/// The layout to draw: a forum only when the owner said so. Absent, empty or
+/// unknown is a feed; who may post never decides the look.
+String channelLayoutOf(String? layout) =>
+    layout == ChannelLayouts.forum ? ChannelLayouts.forum : ChannelLayouts.feed;
+
 /// Unified channel model — replaces both Feed and Forum.
 /// [postingPolicy] distinguishes behavior:
 ///   "owner"    — only the channel owner can post (classic feed)
@@ -237,6 +250,12 @@ class Channel {
   final String repostPolicy;
   final String replyPolicy;
   final String postingPolicy;
+
+  /// How the owner wants readers to draw the channel, chosen apart from who
+  /// may post: `feed` (newest first, no votes) or `forum` (votes and the sort
+  /// bar). Empty when the server predates the setting; read [isForumLayout],
+  /// which falls back to the old rule from [postingPolicy].
+  final String layout;
   final int postRateLimit;
   /// The four RETIRED booleans. They remain on the wire so an older server or
   /// an older client still round-trips, and they are what the tier getters
@@ -356,6 +375,7 @@ class Channel {
     this.repostPolicy = 'open',
     this.replyPolicy = 'open',
     this.postingPolicy = 'owner',
+    this.layout = '',
     this.postRateLimit = 0,
     this.requireRent = false,
     this.requireVerifiedRead = false,
@@ -396,6 +416,13 @@ class Channel {
   bool get isOwnerOnly => postingPolicy == 'owner';
   bool get isOpen => postingPolicy == 'open';
   bool get isApproved => postingPolicy == 'approved';
+
+  /// The look the owner chose, [layout]; none sent = feed ([channelLayoutOf]).
+  String get effectiveLayout => channelLayoutOf(layout);
+
+  /// Draw this channel as a forum (votes, the sort bar). Only [layout] says
+  /// so; who may post ([postingPolicy]) no longer decides the look.
+  bool get isForumLayout => effectiveLayout == ChannelLayouts.forum;
   bool get isCommunity => !isOwnerOnly;
 
   factory Channel.fromJson(Map<String, dynamic> json, {String? serverAddress, int? serverId}) {
@@ -413,6 +440,7 @@ class Channel {
       repostPolicy: json['repost_policy'] as String? ?? 'open',
       replyPolicy: json['reply_policy'] as String? ?? 'open',
       postingPolicy: json['posting_policy'] as String? ?? 'owner',
+      layout: json['layout'] as String? ?? '',
       postRateLimit: json['post_rate_limit'] as int? ?? 0,
       requireRent: json['require_rent'] as bool? ?? false,
       requireVerifiedRead: json['require_verified_read'] as bool? ?? false,
@@ -465,6 +493,7 @@ class Channel {
       'repost_policy': repostPolicy,
       'reply_policy': replyPolicy,
       'posting_policy': postingPolicy,
+      if (layout.isNotEmpty) 'layout': layout,
       'post_rate_limit': postRateLimit,
       'require_rent': requireRent,
       'require_verified_read': requireVerifiedRead,
@@ -522,6 +551,7 @@ class Channel {
     String? repostPolicy,
     String? replyPolicy,
     String? postingPolicy,
+    String? layout,
     int? postRateLimit,
     bool? requireRent,
     bool? requireVerifiedRead,
@@ -563,6 +593,7 @@ class Channel {
       repostPolicy: repostPolicy ?? this.repostPolicy,
       replyPolicy: replyPolicy ?? this.replyPolicy,
       postingPolicy: postingPolicy ?? this.postingPolicy,
+      layout: layout ?? this.layout,
       postRateLimit: postRateLimit ?? this.postRateLimit,
       requireRent: requireRent ?? this.requireRent,
       requireVerifiedRead: requireVerifiedRead ?? this.requireVerifiedRead,
@@ -1429,6 +1460,14 @@ class PediaFile {
   /// file is hashed before sealing (spec § Media hashes). Empty on a listing.
   final String sha256;
 
+  /// Empty for private media. `chat_backup` for a chat backup, which also
+  /// carries [inboxId], [keyAddress] and [expiresAt] (my_rss_server, a
+  /// private file of kind `chat_backup`: owner-only, gone after 24 hours).
+  final String kind;
+  final String inboxId;
+  final String keyAddress;
+  final String expiresAt;
+
   PediaFile({
     required this.id,
     required this.originalFilename,
@@ -1437,6 +1476,10 @@ class PediaFile {
     required this.url,
     required this.createdAt,
     this.sha256 = '',
+    this.kind = '',
+    this.inboxId = '',
+    this.keyAddress = '',
+    this.expiresAt = '',
   });
 
   factory PediaFile.fromJson(Map<String, dynamic> json) {
@@ -1447,6 +1490,10 @@ class PediaFile {
       fileSize: json['file_size'] ?? 0,
       url: json['url'],
       createdAt: (json['created_at'] ?? '').toString(),
+      kind: (json['kind'] ?? '').toString(),
+      inboxId: (json['inbox_id'] ?? '').toString(),
+      keyAddress: (json['key_address'] ?? '').toString(),
+      expiresAt: (json['expires_at'] ?? '').toString(),
     );
   }
 
@@ -1458,6 +1505,10 @@ class PediaFile {
         url: url,
         createdAt: createdAt,
         sha256: sha256 ?? this.sha256,
+        kind: kind,
+        inboxId: inboxId,
+        keyAddress: keyAddress,
+        expiresAt: expiresAt,
       );
 
   /// This upload as a post's media object. See [MediaFile.toPostMedia].

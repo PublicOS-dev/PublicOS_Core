@@ -23,14 +23,14 @@ enum CommentBindingState {
   boundEarlier,
 
   /// Nothing to bind: the comment is unsigned, the parent is unsigned
-  /// (URL is the only targeting an unsigned parent offers), or — for a
-  /// reply — the parent comment wasn't provided to the verifier.
+  /// (URL is the only targeting an unsigned parent offers), for a reply
+  /// the parent comment wasn't provided to the verifier, or the comment
+  /// carries no hash under a signed parent (written before the parent was
+  /// signed; this reads as unbound, not broken).
   unbound,
 
-  /// The binding fails: hash absent where the fresh-start contract makes
-  /// absence impossible for legitimately-stored rows (signed child of a
-  /// signed parent), or a hash that matches neither the current blob nor
-  /// any acknowledged version.
+  /// The binding fails: the comment carries a hash that matches neither
+  /// the parent's current blob nor any acknowledged version.
   broken,
 }
 
@@ -64,10 +64,58 @@ class CommentVerificationResult {
 ///
 /// Pure crypto + parse, no network.
 class CommentSignatureVerifier {
+  static final Expando<Future<CommentVerificationResult>> _verdicts =
+      Expando<Future<CommentVerificationResult>>('commentSignatureVerdict');
+
+  /// [verify] off the UI thread, computed once per [Comment] instance
+  ///. The card paints first and asks this after: an unsigned
+  /// comment is answered at once, a signed one goes to the crypto worker.
+  /// Mirrors `PostSignatureVerifier.verdictOf`.
+  static Future<CommentVerificationResult> verdictOf(
+    Comment comment,
+    Post post, {
+    Comment? replyToParent,
+  }) {
+    final existing = _verdicts[comment];
+    if (existing != null) return existing;
+    final unsigned = comment.signedObject.isEmpty &&
+        comment.contentSignature.isEmpty &&
+        comment.signerAddress.isEmpty;
+    final f = unsigned
+        ? Future.value(verify(comment, post, replyToParent: replyToParent))
+        : PublicOSSsp.runInWorker(_verifyInWorker,
+            [comment, post.signedObject, replyToParent?.signedObject]);
+    _verdicts[comment] = f;
+    return f;
+  }
+
+  /// [comment, the post's signed object, the parent comment's signed object
+  /// (null when no parent was given)].
+  static CommentVerificationResult _verifyInWorker(List<Object?> a) =>
+      _verifyAgainst(
+        a[0] as Comment,
+        postBlob: a[1] as String?,
+        parentGiven: a[2] != null,
+        parentCommentBlob: a[2] as String?,
+      );
+
   static CommentVerificationResult verify(
     Comment comment,
     Post post, {
     Comment? replyToParent,
+  }) =>
+      _verifyAgainst(
+        comment,
+        postBlob: post.signedObject,
+        parentGiven: replyToParent != null,
+        parentCommentBlob: replyToParent?.signedObject,
+      );
+
+  static CommentVerificationResult _verifyAgainst(
+    Comment comment, {
+    required String? postBlob,
+    required bool parentGiven,
+    required String? parentCommentBlob,
   }) {
     final hasBlob = comment.signedObject.isNotEmpty;
     final hasSig = comment.contentSignature.isNotEmpty;
@@ -154,24 +202,25 @@ class CommentSignatureVerifier {
 
     // Binding half — single-bind membership vs the DIRECT parent.
     final isReply = comment.replyToUid != null;
-    final parentBlob =
-        isReply ? (replyToParent?.signedObject ?? '') : (post.signedObject ?? '');
+    final parentBlob = isReply ? (parentCommentBlob ?? '') : (postBlob ?? '');
     final targetHash = blob['target_hash'] as String?;
 
     final CommentBindingState binding;
     String bindingNote;
     if (parentBlob.isEmpty) {
       binding = CommentBindingState.unbound;
-      bindingNote = isReply && replyToParent == null
+      bindingNote = isReply && !parentGiven
           ? 'Parent comment not provided — binding not checked.'
           : 'Parent is unsigned — nothing to bind to (URL-only targeting).';
     } else if (targetHash == null || targetHash.isEmpty) {
-      // Fresh-start contract: the server never stores a signed child of a
-      // signed parent without a hash — absence here means tampering.
-      binding = CommentBindingState.broken;
+      // No hash under a signed parent: the comment was written while the
+      // parent was not signed (it owed no hash then) and the parent's
+      // author signed it later with an edit. Not the commenter's doing, so
+      // it reads as unbound, not broken.
+      binding = CommentBindingState.unbound;
       bindingNote =
-          'Signed comment on a signed parent carries no target_hash — '
-          'this row could not have been stored legitimately.';
+          'Written while the parent was not signed — tied to it by address '
+          'only.';
     } else if (targetHash == targetHashOf(parentBlob)) {
       binding = CommentBindingState.bound;
       bindingNote = 'Bound to the content it was written under.';

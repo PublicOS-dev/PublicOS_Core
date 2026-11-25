@@ -40,6 +40,7 @@ String _v1Document({bool private = false}) => jsonEncode({
         'icon': 'https://feeds.test/i.png',
         'feed_url': '$_base/feed',
         'posting': 'open',
+        'layout': 'forum', // a forum is the owner's pick, not read off open posting
         'tags': ['pueblo'],
         'access': {
           'private': private,

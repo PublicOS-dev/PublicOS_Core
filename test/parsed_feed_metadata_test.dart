@@ -21,6 +21,8 @@ String _channelBody({String? postingPolicy = 'open'}) => jsonEncode({
         'title': 'Noticias',
         'description': 'El canal de noticias del pueblo.',
         if (postingPolicy != null) 'posting': postingPolicy,
+        // A forum is the owner's pick (the channel's layout), not read off open posting.
+        if (postingPolicy != null) 'layout': 'forum',
         'access': {'read_identity': 'anyone'},
       },
       'items': [

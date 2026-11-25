@@ -1,7 +1,8 @@
+import 'dart:async';
 import 'dart:convert';
+import 'dart:isolate';
 import 'dart:math' show Random, min;
 import 'dart:typed_data';
-import 'package:flutter/foundation.dart' show compute;
 import 'package:crypto/crypto.dart' as crypto;
 import 'package:drift/drift.dart';
 import 'package:http/http.dart' as http;
@@ -19,8 +20,8 @@ import 'package:publicos_core/src/utils/log.dart';
 import 'package:publicos_core/src/utils/pedia_crypto.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
-/// Whether the server behind a URL is a registered SSP on chain.
-/// `unknown` = the chain could not say;
+/// Whether the server behind a URL is a registered SSP on chain
+///. `unknown` = the chain could not say;
 /// only `unregistered` is ever marked.
 enum SspRegistration { registered, unregistered, unknown }
 
@@ -558,17 +559,83 @@ extension PublicOSSsp on PublicOS {
 
   /// [signMessage] off the UI thread. secp256k1 in Dart takes
   /// tens of milliseconds on a phone (more in a debug build), and a sign
-  /// that runs inside a gesture callback freezes whatever is animating (a
-  /// double-tap heart stalls while the like signs). The key is read
+  /// that runs inside a gesture callback freezes whatever is animating (the
+  /// double-tap heart stalled while the like signed twice). The key is read
   /// here; only the hex and the message cross to the worker.
   static Future<String> signMessageAsync(String message) async {
     final keyHex = _privateKeyHex();
+    // [SIGNSTALL] debug: on the Pixel the worker never answered
+    // and signed reads waited forever. Three marks: before the worker, inside
+    // it, after it. Remove once the stalled step is known.
+    final id = ++_signSeq;
+    final sw = Stopwatch()..start();
+    Log.i(_tag, '[SIGNSTALL] #$id before worker (len=${message.length})');
     try {
-      return await compute(_signHexEntry, [keyHex, message]);
+      final sig = await runInWorker(_signHexEntry, [keyHex, message, '$id']);
+      Log.i(_tag, '[SIGNSTALL] #$id after worker ${sw.elapsedMilliseconds}ms');
+      return sig;
     } catch (e) {
+      Log.i(_tag, '[SIGNSTALL] #$id worker threw ${sw.elapsedMilliseconds}ms: $e');
       Log.e(_tag, 'signMessage error: $e');
       throw Exception('Failed to sign message: $e');
     }
+  }
+
+  // ---- The crypto worker --------------------------------------
+  // ONE isolate, started on first use and kept for the life of the app. Signs
+  // and signature checks are sent to it and answered by id, so each one costs
+  // the crypto alone. `compute` started a fresh isolate per call: 0.4 to 1.3 s
+  // on a phone in a debug build, for 50 to 120 ms of signing.
+  static Future<SendPort>? _workerPort;
+  static final Map<int, Completer<Object?>> _workerPending = {};
+  static int _workerSeq = 0;
+
+  /// Run [fn] on the crypto worker. Same contract as `compute`: [fn] is a
+  /// top-level or static function, [message] and the answer are plain data.
+  static Future<R> runInWorker<M, R>(R Function(M) fn, M message) async {
+    final port = await (_workerPort ??= _startWorker());
+    final id = ++_workerSeq;
+    final done = Completer<Object?>();
+    _workerPending[id] = done;
+    port.send([id, fn, message]);
+    return (await done.future) as R;
+  }
+
+  static Future<SendPort> _startWorker() async {
+    final sw = Stopwatch()..start();
+    Log.i(_tag, '[SIGNSTALL] worker starting');
+    final rx = ReceivePort();
+    final ready = Completer<SendPort>();
+    rx.listen((msg) {
+      if (msg is SendPort) {
+        Log.i(_tag, '[SIGNSTALL] worker ready ${sw.elapsedMilliseconds}ms');
+        ready.complete(msg);
+        return;
+      }
+      final m = msg as List;
+      final done = _workerPending.remove(m[0] as int);
+      if (done == null) return;
+      if (m[1] == true) {
+        done.complete(m[2]);
+      } else {
+        done.completeError(Exception(m[2]));
+      }
+    });
+    await Isolate.spawn(_workerMain, rx.sendPort, debugName: 'publicos-crypto');
+    return ready.future;
+  }
+
+  static void _workerMain(SendPort out) {
+    final rx = ReceivePort();
+    out.send(rx.sendPort);
+    rx.listen((msg) {
+      final m = msg as List;
+      try {
+        out.send([m[0], true, (m[1] as Function)(m[2])]);
+      } catch (e) {
+        out.send([m[0], false, '$e']);
+      }
+    });
   }
 
   static String _privateKeyHex() {
@@ -579,7 +646,14 @@ extension PublicOSSsp on PublicOS {
     return key.privateKeyInt.toRadixString(16).padLeft(64, '0');
   }
 
-  static String _signHexEntry(List<String> args) => _signHex(args[0], args[1]);
+  static int _signSeq = 0;
+
+  static String _signHexEntry(List<String> args) {
+    final sig = _signHex(args[0], args[1]);
+    // ignore: avoid_print
+    if (args.length > 2) print('[PublicOS.SSP] [SIGNSTALL] #${args[2]} signed in worker');
+    return sig;
+  }
 
   /// EIP-191 sign of [message] with the key in [privateKeyHex]. Pure: reads
   /// nothing of [PublicOS], so it runs in an isolate as well as inline.
@@ -738,7 +812,7 @@ extension PublicOSSsp on PublicOS {
       'action': action,
       'data': dataSorted,
       'nonce': nonce,
-      'session': sessionAddress, // sorts after nonce
+      'session': sessionAddress, // formerly 'client'; sorts after nonce now
       'target': target,
       'timestamp': timestamp,
     };
@@ -790,13 +864,18 @@ extension PublicOSSsp on PublicOS {
     required String action,
     Map<String, dynamic>? data,
     Map<String, String>? headers,
+    Duration? bodyTimeout,
   }) async {
-    // [SIGNEDREQ] timing (debug: signed reads can stall 10–30 s on
+    // [SIGNEDREQ] timing (debug: signed reads stall 10–30 s on
     // desktop before reaching nginx; remove once the slow step is known).
     final sw = Stopwatch()..start();
     final target = computeTarget(method, url);
+    // Both waits have an end: on the Pixel a sign never came back
+    // and the comments spinner turned forever. A caller gets a
+    // TimeoutException it can show or fall back from.
     final apiRequest =
-        await createApiRequestAsync(action, data ?? const {}, target);
+        await createApiRequestAsync(action, data ?? const {}, target)
+            .timeout(PublicOS.serverRequestTimeout);
     final signMs = sw.elapsedMilliseconds;
     final req = http.Request(method.toUpperCase(), Uri.parse(url));
     req.headers['Content-Type'] = 'application/json';
@@ -808,9 +887,14 @@ extension PublicOSSsp on PublicOS {
     if (headers != null) req.headers.addAll(headers);
     req.body = jsonEncode(apiRequest.toJson());
     Log.d(_tag, '[SIGNEDREQ] $action sign=${signMs}ms → sending $url');
-    final stream = await req.send();
+    final stream = await req.send().timeout(PublicOS.serverRequestTimeout);
     final headersMs = sw.elapsedMilliseconds;
-    final response = await http.Response.fromStream(stream);
+    // The body gets its own, longer wait when the caller says so: the
+    // 15 seconds above are for a server that does not answer, not for a file
+    // of tens of megabytes on a phone connection (a 24.5 MB chat backup
+    // could otherwise never be fetched, and the app said it was gone).
+    final response = await http.Response.fromStream(stream)
+        .timeout(bodyTimeout ?? PublicOS.serverRequestTimeout);
     Log.d(_tag,
         '[SIGNEDREQ] $action ${response.statusCode} sign=${signMs}ms headers=${headersMs}ms total=${sw.elapsedMilliseconds}ms $url');
     _maybeThrowSspGate(response);
@@ -1238,8 +1322,8 @@ extension PublicOSSsp on PublicOS {
         filename: filename, contentType: contentType);
   }
 
-  /// Move a file between the two doors on the SSP that holds it.
-  /// The composer uploads to the door
+  /// Move a file between the two doors on the SSP that holds it
+  ///. The composer uploads to the door
   /// of the feed selected at pick time; when the user posts to a feed of the
   /// other privacy, each such file is moved BEFORE the post is signed and the
   /// returned [MovedMedia.url] is what goes into the post. [url] is the
@@ -1328,8 +1412,8 @@ extension PublicOSSsp on PublicOS {
   }
 
   /// An SSP's house rules + privacy notice at the fixed path every server
-  /// serves, `GET <apiUrl>/privacy_and_agreements`, public, no envelope.
-  /// [apiUrl] is the registry's
+  /// serves, `GET <apiUrl>/privacy_and_agreements`, public, no envelope
+  ///. [apiUrl] is the registry's
   /// `apiUrl` for the server the user is about to subscribe to. Not cached:
   /// the sheet that shows it opens once per subscribe. `notPublished` = the
   /// server answered but has no valid rules file (404 / 500 / bad body);
@@ -1360,10 +1444,10 @@ extension PublicOSSsp on PublicOS {
   // SSP REGISTRATION BY HOST
   //
   // "Is the server this feed comes from a registered SSP?" The chain answers
-  // it in ONE call because the registry's apiUrl is canonical and unique:
+  // it in ONE call since the registry's apiUrl became canonical and unique:
   // `getSocialServerSlugByApiUrl(scheme://lowercase-host[:port])` → the slug,
   // or "" for a server on the open internet. Decided once per server, kept
-  // 7 days (SSPs are not expected to change often), the
+  // 7 days (an SSP's registration rarely changes), the
   // cards only display. Three answers, never two: `registered`,
   // `unregistered`, and `unknown` when the chain could not say (offline, a
   // chain older than the index); the mark is for `unregistered` ONLY, doubt
@@ -1408,9 +1492,10 @@ extension PublicOSSsp on PublicOS {
     // address it came from, and only reused while that is still the
     // registry: a genesis deploys a new one, so a verdict from the old chain
     // (or from the gap before the servers were re-registered) is never
-    // trusted on the new one. Otherwise an "unregistered" cached during
-    // that gap would show the open-internet mark on every post for 7 days.
-    // Entries with no `reg` miss once and are re-asked.
+    // trusted on the new one: a verdict cached in the minutes after a
+    // genesis would otherwise show the open-internet mark on every post for
+    // the whole cache period.
+    // Entries written before this (no `reg`) miss once and are re-asked.
     String? reg;
     try {
       if (PublicOSBsp.socialServerRegistryMemoryAddress == null) {
@@ -1587,6 +1672,7 @@ extension PublicOSSsp on PublicOS {
     String? serverAddress,
     String? mimeType,
     UploadProgress? onProgress,
+    Map<String, dynamic>? data,
   }) async {
     final sw = Stopwatch()..start();
     final sizeBytes = fileBytes.length;
@@ -1609,7 +1695,10 @@ extension PublicOSSsp on PublicOS {
 
       final fullUrl = '$baseUrl$endpoint';
       final target = computeTarget('POST', fullUrl);
-      final apiRequest = createApiRequest('upload_pedia', const {}, target);
+      // [data] rides in the signed data: a chat backup passes its kind,
+      // inbox id and key address there (PublicOSKeychain.backupChatsToSsp).
+      final apiRequest =
+          createApiRequest('upload_pedia', data ?? const {}, target);
 
       final url = Uri.parse(fullUrl);
       Log.i(_tag, 'uploadPedia START → $url | $logTag');
@@ -1677,9 +1766,12 @@ extension PublicOSSsp on PublicOS {
 
   /// List the current user's PRIVATE library (with the shared quota block).
   /// The Manage Server UI merges these into the one media list with a
-  /// PRIVATE badge.
+  /// PRIVATE badge (spec §07.5).
+  ///
+  /// [kind] `chat_backup` lists the chat backups instead (they never show in
+  /// the media list); each carries its inbox id, key address and expiry.
   static Future<FeedServerApiResponse<PediaListResponse>> listPedia(
-      {String? serverAddress}) async {
+      {String? serverAddress, String? kind}) async {
     try {
       if (!PublicOS.isAuthenticated || PublicOS.myPublicosAddress == null) {
         return FeedServerApiResponse.error(
@@ -1691,6 +1783,7 @@ extension PublicOSSsp on PublicOS {
         method: 'GET',
         endpoint: '/api/$accountAddress/pedia',
         action: 'list_pedia',
+        data: kind == null ? null : {'kind': kind},
         serverAddress: serverAddress,
       );
 
@@ -1743,7 +1836,7 @@ extension PublicOSSsp on PublicOS {
     }
   }
 
-  /// Fetch + decrypt one `/pedia/` URL — THE reader path.
+  /// Fetch + decrypt one `/pedia/` URL — THE reader path (spec §5.2).
   ///
   /// Signs a `pedia_read` envelope (JSON body on GET, the feed-read
   /// precedent), receives ciphertext sealed to this device's keychain EOA,
@@ -1765,6 +1858,7 @@ extension PublicOSSsp on PublicOS {
         method: 'GET',
         url: url,
         action: 'pedia_read',
+        bodyTimeout: const Duration(minutes: 2),
       );
       if (response.statusCode == 404) return null;
       if (response.statusCode != 200) {
@@ -1779,7 +1873,47 @@ extension PublicOSSsp on PublicOS {
     }
   }
 
-  /// The zero-package `requestAuth` callback.
+  /// [fetchPediaBytes] for a file whose failure must be explained: the bytes,
+  /// or an exception that says what actually happened. Gone (404), too slow,
+  /// refused by the server and "this key cannot open it" are four different
+  /// things to tell a user. The body may take up to [bodyTimeout].
+  static Future<Uint8List> fetchPediaBytesOrThrow(
+    String url, {
+    Duration bodyTimeout = const Duration(minutes: 10),
+  }) async {
+    final key = PublicOS.currentBlockchainPrivateKey;
+    if (key == null) throw Exception('No key is loaded on this device');
+    final http.Response response;
+    try {
+      response = await signedRequestAtUrl(
+        method: 'GET',
+        url: url,
+        action: 'pedia_read',
+        bodyTimeout: bodyTimeout,
+      );
+    } on TimeoutException {
+      Log.e(_tag, 'fetchPediaBytesOrThrow timed out | $url');
+      throw Exception(
+          'The download took too long. Check the connection and try again');
+    }
+    if (response.statusCode == 404) {
+      throw Exception('The file is no longer on the server');
+    }
+    if (response.statusCode != 200) {
+      Log.e(_tag,
+          'fetchPediaBytesOrThrow FAIL ← HTTP ${response.statusCode} | $url');
+      throw Exception('The server answered ${response.statusCode}');
+    }
+    try {
+      return PediaCrypto.decrypt(response.bodyBytes, key.privateKey);
+    } catch (e) {
+      Log.e(_tag,
+          'fetchPediaBytesOrThrow could not open ${response.bodyBytes.length} bytes | $url | $e');
+      throw Exception('The file arrived but this device could not open it');
+    }
+  }
+
+  /// The zero-package `requestAuth` callback (build_spec §4.0 + §05).
   ///
   /// Called by a media widget when a plain fetch answered `401` +
   /// `WWW-Authenticate: PublicOS-Envelope` — or up front under `preAuth`.
@@ -1805,7 +1939,7 @@ extension PublicOSSsp on PublicOS {
     }
   }
 
-  /// The zero-package `responseTransform` callback.
+  /// The zero-package `responseTransform` callback (build_spec §4.0 + §05).
   ///
   /// Response-driven decryption: a body marked `X-Publicos-Sealed` is ECIES
   /// ciphertext sealed to this device's keychain EOA — open it; anything

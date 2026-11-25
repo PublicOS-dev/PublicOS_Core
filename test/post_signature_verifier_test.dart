@@ -1,6 +1,7 @@
 import 'dart:convert';
 
 import 'package:flutter_test/flutter_test.dart';
+import 'package:publicos_core/src/core/extensions/publicos_channels.dart';
 import 'package:publicos_core/src/core/extensions/publicos_ssp.dart';
 import 'package:publicos_core/src/core/publicos_core.dart';
 import 'package:publicos_core/src/models/post.dart';
@@ -233,6 +234,95 @@ void main() {
       ));
       expect(r.state, PostSignatureState.bad);
       expect(r.reason, contains('target_url'));
+    });
+
+    // The post's own address in the signature: the object the
+    // composer writes now, through the same builder the composer calls.
+    String signedWithAddress(Map<String, dynamic> content,
+            {String server = _server, String id = _id}) =>
+        PublicOSSsp.canonicalJson(PublicOSChannels.v1SignedPostObject(
+          content: content,
+          author: _account,
+          datePublished: _date,
+          owner: _account,
+          slug: _slug,
+          baseUrl: server,
+          uid: id,
+        ));
+
+    test('the composer signs the post\'s own address and the channel\'s, server included', () {
+      final so = jsonDecode(signedWithAddress({'text': 'x'}, server: '$_server/'))
+          as Map<String, dynamic>;
+      expect(so['target_url'], '$_server/api/$_account/channels/$_slug/posts');
+      expect(so['url'], _postUrl);
+      expect(so['type'], 'post');
+    });
+
+    test('checked when the signed address is the address the post is served with', () {
+      final r = PostSignatureVerifier.verifyContent(
+          _item({'text': 'x'}, signedObject: signedWithAddress({'text': 'x'})));
+      expect(r.state, PostSignatureState.checked);
+    });
+
+    test('the owner written in capitals and a trailing slash are the same address', () {
+      final served = '$_server/api/${_account.toUpperCase().replaceFirst('0X', '0x')}/channels/$_slug/posts/$_id/';
+      final r = PostSignatureVerifier.verifyContent(_item({'text': 'x'},
+          signedObject: signedWithAddress({'text': 'x'}), url: served));
+      expect(r.state, PostSignatureState.checked);
+    });
+
+    test('bad when another server serves the post as its own', () {
+      final r = PostSignatureVerifier.verifyContent(_item({'text': 'x'},
+          signedObject: signedWithAddress({'text': 'x'}),
+          url: 'https://copy.test/api/$_account/channels/$_slug/posts/$_id'));
+      expect(r.state, PostSignatureState.bad);
+      expect(r.reason, anyOf(contains('target_url'), contains('"url"')));
+    });
+
+    test('bad when the post is served under another id than the signed one', () {
+      final r = PostSignatureVerifier.verifyContent(_item({'text': 'x'},
+          signedObject: signedWithAddress({'text': 'x'}),
+          url: '$_server/api/$_account/channels/$_slug/posts/00000000-0000-4000-8000-000000000000'));
+      expect(r.state, PostSignatureState.bad);
+      expect(r.reason, contains('"url"'));
+    });
+
+    test('a post signed before the change (a bare path, no address) reads as before, on any server', () {
+      final r = PostSignatureVerifier.verifyContent(_item({'text': 'x'},
+          url: 'https://copy.test/api/$_account/channels/$_slug/posts/$_id'));
+      expect(r.state, PostSignatureState.checked);
+    });
+
+    test('the channel claim names the owner and the channel\'s full address, and is signed by the session', () {
+      final at = DateTime.utc(2026, 11, 22, 12);
+      final wire = PublicOSChannels.signChannelClaim(
+          owner: _account.toUpperCase().replaceFirst('0X', '0x'),
+          slug: _slug,
+          baseUrl: '$_server/',
+          at: at);
+      final object = wire['claim_object'] as String;
+      expect(jsonDecode(object), {
+        'author': _account,
+        'date_signed': '2026-11-22T12:00:00Z',
+        'type': 'channel',
+        'url': '$_server/api/$_account/channels/$_slug',
+      });
+      // Canonical: keys in alphabetical order, as the server's check expects.
+      expect(object.indexOf('"author"') < object.indexOf('"date_signed"'), isTrue);
+      expect(object.indexOf('"type"') < object.indexOf('"url"'), isTrue);
+      expect(
+          PublicOSSsp.recoverEip191Signer(
+                  object, wire['claim_signature'] as String)
+              ?.toLowerCase(),
+          _signer);
+    });
+
+    test('a new id is a version 4 UUID, and two are never the same', () {
+      final shape = RegExp(
+          r'^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$');
+      final ids = {for (var i = 0; i < 200; i++) PublicOSChannels.newPostId()};
+      expect(ids.length, 200);
+      expect(ids.every(shape.hasMatch), isTrue);
     });
 
     test('bad when the signed object is not a post', () {

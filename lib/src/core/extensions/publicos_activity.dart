@@ -101,6 +101,10 @@ extension PublicOSActivity on PublicOS {
 
   static const String _lastBlockKey = 'activity_last_checked_block';
 
+  /// The chain head at this device's first sweep. Events at or below it are
+  /// history: stored read, never announced. See [_runSweep].
+  static const String _coldUntilKey = 'activity_cold_until_block';
+
   // ---------------------------------------------------------------------------
   // Orchestration — call sweep() from the client poll timer.
   // ---------------------------------------------------------------------------
@@ -135,9 +139,20 @@ extension PublicOSActivity on PublicOS {
     try {
       final head = await PublicOS.web3Client.getBlockNumber();
       var fromBlock = await _readLastBlock();
+      // The first sweep on a device fills the list and announces nothing
+      // (otherwise a new install replays old notifications into the tray).
+      // With no cursor, the head of this moment is remembered:
+      // every event at or below it is stored already read and is never
+      // handed back as fresh, on this pass or on a later one that finishes a
+      // backfill a failed window cut short. The rule is here, in the sweep,
+      // so it holds whichever caller (the open app, the 15-min worker) gets
+      // to a new install first.
+      var coldUntil = await _readBlockSetting(_coldUntilKey);
       if (fromBlock <= 0) {
         fromBlock = head - coldStartLookback;
         if (fromBlock < 0) fromBlock = 0;
+        coldUntil = head;
+        await _writeBlockSetting(_coldUntilKey, head);
       }
 
       if (fromBlock <= head) {
@@ -167,9 +182,14 @@ extension PublicOSActivity on PublicOS {
           }
           if (events.isNotEmpty) {
             await PublicOS.database.insertActivityEvents(
-              events.map((e) => _toCompanion(e, sessionAddr)).toList(),
+              events.map((e) {
+                final row = _toCompanion(e, sessionAddr);
+                return e.blockNumber <= coldUntil
+                    ? row.copyWith(isRead: const Value(true))
+                    : row;
+              }).toList(),
             );
-            fresh.addAll(events);
+            fresh.addAll(events.where((e) => e.blockNumber > coldUntil));
             Log.i(_tag, 'sweep: ${events.length} events '
                 '($lo-$hi, ${accounts.length} accounts)');
           }
@@ -223,12 +243,17 @@ extension PublicOSActivity on PublicOS {
   /// single-row door the social push and the inbox pull use:
   /// idempotent on the notification id, so a push
   /// that already popped is "not new" when the 15-min pull sees it again.
-  static Future<bool> storeIfNew(ActivityEvent e) async {
+  ///
+  /// [read] stores the row already read: the first inbox pull on a device
+  /// uses it for everything but the newest few, so a new install opens on a
+  /// small badge instead of its whole history.
+  static Future<bool> storeIfNew(ActivityEvent e, {bool read = false}) async {
     final session = PublicOS.sessionBlockchainAddress;
     if (session == null) return false;
     try {
-      return await PublicOS.database
-          .insertActivityEventIfNew(_toCompanion(e, session));
+      final row = _toCompanion(e, session);
+      return await PublicOS.database.insertActivityEventIfNew(
+          read ? row.copyWith(isRead: const Value(true)) : row);
     } catch (err) {
       Log.e(_tag, 'storeIfNew failed: $err');
       return false;
@@ -436,45 +461,58 @@ extension PublicOSActivity on PublicOS {
     }
   }
 
-  /// Self address + every contact with an on-chain account, deduped.
+  /// Who the sweep watches: the user's own ACCOUNT, their session key, and
+  /// their STARRED contacts plus the publicos org (not every stored contact,
+  /// which would make a stranger's avatar change a notification).
+  ///
+  /// The account address is added by hand because events name accounts, and
+  /// `sessionBlockchainAddress` is the session KEY: until now the user's own
+  /// events arrived only because their own account happened to be a row in
+  /// the contacts cache.
   static Future<List<EthereumAddress>> _accountSet() async {
     final set = <String, EthereumAddress>{};
-    final selfHex = PublicOS.sessionBlockchainAddress;
-    if (selfHex != null) {
+    for (final hex in [
+      PublicOS.myPublicosAddress,
+      PublicOS.sessionBlockchainAddress,
+    ]) {
+      if (hex == null) continue;
       try {
-        final self = EthereumAddress.fromHex(selfHex);
-        set[self.eip55With0x.toLowerCase()] = self;
+        final a = EthereumAddress.fromHex(hex);
+        set[a.eip55With0x.toLowerCase()] = a;
       } catch (_) {}
     }
-    final contacts = await PublicOSContacts.getStoredContacts();
-    for (final c in contacts) {
-      final a = c.publicosAddress;
-      if (a != null) set[a.eip55With0x.toLowerCase()] = a;
+    for (final a in await PublicOSContacts.starredAccounts()) {
+      set[a.eip55With0x.toLowerCase()] = a;
     }
     return set.values.toList();
   }
 
-  static Future<int> _readLastBlock() async {
+  static Future<int> _readLastBlock() => _readBlockSetting(_lastBlockKey);
+
+  static Future<void> _writeLastBlock(int block) =>
+      _writeBlockSetting(_lastBlockKey, block);
+
+  static Future<int> _readBlockSetting(String key) async {
     try {
-      final rec = await PublicOSSettings.getSetting(_lastBlockKey);
+      final rec = await PublicOSSettings.getSetting(key);
       return int.tryParse(rec?.value ?? '') ?? 0;
     } catch (_) {
       return 0;
     }
   }
 
-  static Future<void> _writeLastBlock(int block) async {
+  static Future<void> _writeBlockSetting(String key, int block) async {
     try {
       await PublicOSSettings.setSetting(
-        _lastBlockKey,
+        key,
         Record.asSettings(
-          key: _lastBlockKey,
+          key: key,
           value: block.toString(),
           isSystem: true,
         ),
       );
     } catch (e) {
-      Log.w(_tag, 'persist lastCheckedBlock failed: $e');
+      Log.w(_tag, 'persist $key failed: $e');
     }
   }
 

@@ -1,4 +1,5 @@
 import 'dart:convert';
+import 'dart:math' show Random;
 import 'package:drift/drift.dart' show Value;
 import 'package:http/http.dart' as http;
 import 'package:publicos_core/src/database/database.dart' as db;
@@ -276,6 +277,11 @@ extension PublicOSChannels on PublicOS {
     required String description,
     required String slug,
     String? postingPolicy,
+
+    /// How readers' apps draw the channel: [ChannelLayouts.feed] or
+    /// [ChannelLayouts.forum]. Null = leave it to the server (create: the old
+    /// rule from postingPolicy; update: unchanged).
+    String? layout,
     int? maxPosts,
     int? maxDays,
     String? iconUrl,
@@ -330,6 +336,7 @@ extension PublicOSChannels on PublicOS {
         'name': name,
         if (postRateLimit != null) 'post_rate_limit': postRateLimit,
         if (postingPolicy != null) 'posting_policy': postingPolicy,
+        if (layout != null) 'layout': layout,
         if (requireRent != null) 'require_rent': requireRent,
         if (requireVerifiedComments != null)
           'require_verified_comments': requireVerifiedComments,
@@ -355,12 +362,22 @@ extension PublicOSChannels on PublicOS {
       };
 
       final accountAddress = PublicOS.myPublicosAddress!;
+      // A channel is created with its owner's claim: the
+      // signed "I created this channel at this address". The server keeps
+      // the bytes and sends them wherever the channel goes.
+      final baseUrl = await PublicOSSsp.resolveBaseUrl(serverAddress);
+      if (baseUrl.isEmpty) {
+        return FeedServerApiResponse.error(
+            {'code': 'NO_SERVER', 'message': 'No server available'});
+      }
+      data.addAll(signChannelClaim(
+          owner: accountAddress, slug: slug, baseUrl: baseUrl));
       final response = await PublicOSSsp.signedRequest(
         method: 'POST',
         endpoint: '/api/$accountAddress/channels',
         action: 'create_channel',
         data: data,
-        serverAddress: serverAddress,
+        serverAddress: baseUrl,
       );
 
       if (response.statusCode == 200 || response.statusCode == 201) {
@@ -394,6 +411,11 @@ extension PublicOSChannels on PublicOS {
     String? language,
     bool? isPrivate,
     String? postingPolicy,
+
+    /// How readers' apps draw the channel: [ChannelLayouts.feed] or
+    /// [ChannelLayouts.forum]. Null = leave it to the server (create: the old
+    /// rule from postingPolicy; update: unchanged).
+    String? layout,
     int? postRateLimit,
     bool? requireRent,
     bool? requireVerifiedRead,
@@ -455,6 +477,7 @@ extension PublicOSChannels on PublicOS {
       if (name != null) data['name'] = name;
       if (postRateLimit != null) data['post_rate_limit'] = postRateLimit;
       if (postingPolicy != null) data['posting_policy'] = postingPolicy;
+      if (layout != null) data['layout'] = layout;
       if (requireRent != null) data['require_rent'] = requireRent;
       if (requireVerifiedComments != null) {
         data['require_verified_comments'] = requireVerifiedComments;
@@ -674,7 +697,6 @@ extension PublicOSChannels on PublicOS {
         var parsed = RssParser.parseFeedV1(
           doc,
           link: documentUrl,
-          feedFoundAtAccountAddress: ownerAddress,
         );
         final interactions = await RssParser.fetchInteractions(
           parsed.interactionsUrl ?? '$channelBase/feed/interactions?$query',
@@ -851,7 +873,6 @@ extension PublicOSChannels on PublicOS {
           channelSlug: slug,
           channelOwnerAddress: ownerAddress,
           serverAddress: serverAddress,
-          feedFoundAtAccountAddress: ownerAddress,
         );
         final interactions = await RssParser.fetchInteractions(
           post.interactionsUrl ?? '$url/interactions',
@@ -945,17 +966,113 @@ extension PublicOSChannels on PublicOS {
     required String datePublished,
     required String owner,
     required String slug,
+    required String baseUrl,
+    required String uid,
     List<String> prevHashes = const [],
   }) {
-    final object = PublicOSSsp.canonicalJson({
+    final object = PublicOSSsp.canonicalJson(v1SignedPostObject(
+      content: content,
+      author: author,
+      datePublished: datePublished,
+      owner: owner,
+      slug: slug,
+      baseUrl: baseUrl,
+      uid: uid,
+      prevHashes: prevHashes,
+    ));
+    return (object: object, signature: PublicOSSsp.signMessage(object));
+  }
+
+  /// The object a post's author signs (spec § Signatures), before it is
+  /// written as canonical JSON.
+  ///
+  /// Since 2026-11 the author signs where the post lives, server included:
+  /// `target_url` is the channel's posts address written in full
+  /// (`<server>/api/<owner>/channels/<slug>/posts`) and `url` is the post's
+  /// own address (`<target_url>/<id>`). The id is made by the client
+  /// ([newPostId]) so the address is known before signing. A reader checks
+  /// `url` against the address the post is served with
+  /// ([PostSignatureVerifier]). Servers and readers from before the change
+  /// keep only the path of `target_url` and ignore `url`.
+  static Map<String, dynamic> v1SignedPostObject({
+    required Map<String, dynamic> content,
+    required String author,
+    required String datePublished,
+    required String owner,
+    required String slug,
+    required String baseUrl,
+    required String uid,
+    List<String> prevHashes = const [],
+  }) {
+    var base = baseUrl.trim();
+    while (base.endsWith('/')) {
+      base = base.substring(0, base.length - 1);
+    }
+    final target = '$base/api/${owner.toLowerCase()}/channels/$slug/posts';
+    return {
       ...content,
       'author': author.toLowerCase(),
       'date_published': datePublished,
-      'target_url': '/api/${owner.toLowerCase()}/channels/$slug/posts',
+      'target_url': target,
       'type': 'post',
+      'url': '$target/$uid',
       if (prevHashes.isNotEmpty) 'prev_hashes': prevHashes,
-    });
-    return (object: object, signature: PublicOSSsp.signMessage(object));
+    };
+  }
+
+  /// The object a channel's owner signs as their claim on it: "I created
+  /// this channel at this address". The same kind of signed object a post
+  /// carries (canonical JSON, EIP-191). `url` names the channel in full,
+  /// server included, so a reader can tell the owner's channel from a copy
+  /// kept somewhere else; `date_signed` lets a reader say how old the word
+  /// is. The owner's client signs it at creation and again when the stored
+  /// one is more than 30 days old ([PublicOSSignatureBacklog]).
+  static Map<String, dynamic> v1ChannelClaimObject({
+    required String owner,
+    required String slug,
+    required String baseUrl,
+    DateTime? at,
+  }) {
+    var base = baseUrl.trim();
+    while (base.endsWith('/')) {
+      base = base.substring(0, base.length - 1);
+    }
+    return {
+      'author': owner.toLowerCase(),
+      'date_signed': rfc3339Seconds(at ?? DateTime.now()),
+      'type': 'channel',
+      'url': '$base/api/${owner.toLowerCase()}/channels/$slug',
+    };
+  }
+
+  /// The claim as it travels in a `create_channel` or `update_channel` body:
+  /// `claim_object` (the signed text) and `claim_signature`, signed with the
+  /// current session key.
+  static Map<String, dynamic> signChannelClaim({
+    required String owner,
+    required String slug,
+    required String baseUrl,
+    DateTime? at,
+  }) {
+    final object = PublicOSSsp.canonicalJson(v1ChannelClaimObject(
+        owner: owner, slug: slug, baseUrl: baseUrl, at: at));
+    return {
+      'claim_object': object,
+      'claim_signature': PublicOSSsp.signMessage(object),
+    };
+  }
+
+  /// A new post's id: a random UUID (version 4), the shape the server makes
+  /// and accepts. The client makes it so the post's address can be signed;
+  /// the server refuses an id that is already taken.
+  static String newPostId() {
+    final r = Random.secure();
+    final b = List<int>.generate(16, (_) => r.nextInt(256));
+    b[6] = (b[6] & 0x0f) | 0x40;
+    b[8] = (b[8] & 0x3f) | 0x80;
+    final h = b.map((x) => x.toRadixString(16).padLeft(2, '0')).join();
+    return '${h.substring(0, 8)}-${h.substring(8, 12)}-${h.substring(12, 16)}-'
+        '${h.substring(16, 20)}-${h.substring(20)}';
   }
 
   /// The server's answer to a create or an update: the post as a PublicOS
@@ -972,7 +1089,6 @@ extension PublicOSChannels on PublicOS {
         channelSlug: slug,
         channelOwnerAddress: owner,
         serverAddress: serverAddress,
-        feedFoundAtAccountAddress: owner,
       ).withInteractionUrls(
         baseUrl: _extractServerUrl(response.request!.url.toString()),
         ownerAddress: owner,
@@ -1030,6 +1146,14 @@ extension PublicOSChannels on PublicOS {
       final account = PublicOS.myPublicosAddress!;
       final owner = ownerAddress ?? account;
       final datePublished = publishedAt ?? rfc3339Seconds(DateTime.now());
+      // The server and the id come first: the author signs the post's own
+      // address, so both must be known before the signature.
+      final baseUrl = await PublicOSSsp.resolveBaseUrl(serverAddress);
+      if (baseUrl.isEmpty) {
+        return FeedServerApiResponse.error(
+            {'code': 'NO_SERVER', 'message': 'No server available'});
+      }
+      final postId = (uid != null && uid.isNotEmpty) ? uid : newPostId();
 
       final content = _v1Content(
         title: title,
@@ -1047,6 +1171,8 @@ extension PublicOSChannels on PublicOS {
         datePublished: datePublished,
         owner: owner,
         slug: slug,
+        baseUrl: baseUrl,
+        uid: postId,
       );
 
       // The body: the content byte-for-byte as signed, the signature pair,
@@ -1066,7 +1192,7 @@ extension PublicOSChannels on PublicOS {
           tags: tags,
           mediaPost: mediaPost,
         ),
-        if (uid != null && uid.isNotEmpty) 'uid': uid,
+        'uid': postId,
       };
 
       final response = await PublicOSSsp.signedRequest(
@@ -1074,7 +1200,7 @@ extension PublicOSChannels on PublicOS {
         endpoint: '/api/$owner/channels/$slug/posts',
         action: 'create_post',
         data: data,
-        serverAddress: serverAddress,
+        serverAddress: baseUrl,
       );
 
       if (response.statusCode == 200 || response.statusCode == 201) {
@@ -1138,6 +1264,13 @@ extension PublicOSChannels on PublicOS {
       final owner = post.channelOwnerAddress ?? account;
       final datePublished = rfc3339Seconds(post.createdAt);
       final prevHashes = chainedPrevHashes(post.signedObject ?? '');
+      // An edit keeps the post's id and address; the new signature names
+      // them (a post signed before 2026-11 gains its address this way).
+      final baseUrl = await PublicOSSsp.resolveBaseUrl(serverAddress);
+      if (baseUrl.isEmpty) {
+        return FeedServerApiResponse.error(
+            {'code': 'NO_SERVER', 'message': 'No server available'});
+      }
 
       final content = _v1Content(
         title: title ?? post.title,
@@ -1157,6 +1290,8 @@ extension PublicOSChannels on PublicOS {
         datePublished: datePublished,
         owner: owner,
         slug: slug,
+        baseUrl: baseUrl,
+        uid: post.uid,
         prevHashes: prevHashes,
       );
 
@@ -1185,7 +1320,7 @@ extension PublicOSChannels on PublicOS {
         endpoint: '/api/$owner/channels/$slug/posts/${post.uid}',
         action: 'update_post',
         data: data,
-        serverAddress: serverAddress,
+        serverAddress: baseUrl,
       );
 
       if (response.statusCode == 200) {
@@ -1197,6 +1332,99 @@ extension PublicOSChannels on PublicOS {
       }
     } catch (e) {
       return FeedServerApiResponse.error({'code': 'REQUEST_FAILED', 'message': e.toString()});
+    }
+  }
+
+  /// TEMPORARY: replace the signature of a post that
+  /// was signed before signatures named the post's own address, IN PLACE.
+  /// The same post: same id, address, content and dates; the stored signed
+  /// object with `target_url` written in full and `url` added, signed again.
+  /// Not an edit: it does not read as edited and nobody is notified. When
+  /// comments, votes, reactions or acknowledgments are tied to the old signed
+  /// text the server answers `HAS_INTERACTIONS`; the caller sends it again
+  /// with [keepTies], which lists that text's hash so they keep matching.
+  /// Remove with the server's `resign_post` route once every post carries
+  /// its address.
+  ///
+  /// Give either the [post] as read, or its [url] and [signedObject] as the
+  /// server's signature backlog lists them (no read needed: a post outside
+  /// its channel's history window is not served back to its author).
+  static Future<FeedServerApiResponse<Post>> resignPostInPlace({
+    Post? post,
+    String? url,
+    String? signedObject,
+    String? serverAddress,
+    bool keepTies = false,
+  }) async {
+    try {
+      if (!PublicOS.isAuthenticated ||
+          PublicOS.myPublicosAddress == null ||
+          PublicOS.currentBlockchainPrivateKey == null) {
+        return FeedServerApiResponse.error(
+            {'code': 'UNAUTHORIZED', 'message': 'User not authenticated'});
+      }
+      final ref = url == null ? null : postRefOf(url);
+      final uid = post?.uid ?? ref?.uid ?? '';
+      final slug = post?.channelSlug ?? ref?.slug;
+      final stored = post?.signedObject ?? signedObject;
+      if (uid.isEmpty ||
+          slug == null ||
+          slug.isEmpty ||
+          stored == null ||
+          stored.isEmpty) {
+        return FeedServerApiResponse.error(
+            {'code': 'BAD_POST', 'message': 'The post has no id, channel or signature'});
+      }
+      final so = Map<String, dynamic>.from(jsonDecode(stored) as Map);
+      if (post != null &&
+          so['url'] is String &&
+          (so['url'] as String).isNotEmpty) {
+        return FeedServerApiResponse.success(post);
+      }
+      // The server matches the owner in a path exactly as the account is
+      // written (checksummed).
+      final rawOwner = post?.channelOwnerAddress ??
+          ref?.owner ??
+          PublicOS.myPublicosAddress!;
+      final owner = EthereumAddress.fromHex(rawOwner).eip55With0x;
+      var base =
+          await PublicOSSsp.resolveBaseUrl(serverAddress ?? ref?.server);
+      if (base.isEmpty) {
+        return FeedServerApiResponse.error(
+            {'code': 'NO_SERVER', 'message': 'No server available'});
+      }
+      while (base.endsWith('/')) {
+        base = base.substring(0, base.length - 1);
+      }
+      final target = '$base/api/${owner.toLowerCase()}/channels/$slug/posts';
+      so['target_url'] = target;
+      so['url'] = '$target/$uid';
+      // [keepTies]: comments, votes or reactions are tied to the old signed
+      // text (the server said HAS_INTERACTIONS). The new object lists that
+      // text's hash, as an edit would, so they keep matching. It is still
+      // not an edit: the post does not read as edited.
+      if (keepTies) so['prev_hashes'] = chainedPrevHashes(stored);
+      final object = PublicOSSsp.canonicalJson(so);
+      final response = await PublicOSSsp.signedRequest(
+        method: 'PUT',
+        endpoint: '/api/$owner/channels/$slug/posts/$uid/signature',
+        action: 'resign_post',
+        data: {
+          'signed_object': object,
+          'content_signature': PublicOSSsp.signMessage(object),
+        },
+        serverAddress: base,
+      );
+      if (response.statusCode == 200) {
+        return FeedServerApiResponse.success(_postFromWriteAnswer(response,
+            owner: owner, slug: slug, serverAddress: base));
+      }
+      final errorData = jsonDecode(response.body);
+      return FeedServerApiResponse.error(errorData['error'] ??
+          {'code': 'UNKNOWN', 'message': 'Unknown error'});
+    } catch (e) {
+      return FeedServerApiResponse.error(
+          {'code': 'REQUEST_FAILED', 'message': e.toString()});
     }
   }
 
@@ -3226,7 +3454,7 @@ extension PublicOSChannels on PublicOS {
 
   /// GET /api/stats/trending/feed on the user's own SSP. null = nothing held
   /// yet (`{"trending": null}`) or the request failed.
-  static Future<Map<String, dynamic>?> _getTrendingFeed(
+  static Future<({String raw, Map<String, dynamic> body})?> _getTrendingFeed(
       String kind, String? cut, String metric) async {
     final query = <String, String>{
       'kind': kind,
@@ -3243,7 +3471,7 @@ extension PublicOSChannels on PublicOS {
       }
       final body = jsonDecode(response.body) as Map<String, dynamic>;
       if (body.containsKey('trending') && body['trending'] == null) return null;
-      return body;
+      return (raw: response.body, body: body);
     } catch (e) {
       Log.d(_tag, 'trending feed failed: $e');
       return null;
@@ -3273,90 +3501,135 @@ extension PublicOSChannels on PublicOS {
   /// has no page-level interactions call, so each item's own is fetched for
   /// its counts (plain, or signed where the reader signs that channel).
   /// Reading this list records no read anywhere.
+  ///
+  /// It works like [getLatestPosts]: [onDocument] fires once
+  /// with the posts and the counts kept from the last visit, BEFORE the
+  /// per-post counts are fetched (in parallel batches; they were one call at
+  /// a time), and each good answer is kept on the device for
+  /// [getCachedTrendingPosts]. [onCounts] fires as each batch of counts
+  /// answers (all but the last, which is the returned list), with the same
+  /// posts carrying the counts known so far.
   static Future<TrendingList<TrendingPost>?> getTrendingPosts({
     String? cut,
     String metric = TrendingMetric.readers,
+    void Function(TrendingList<TrendingPost> list)? onDocument,
+    void Function(TrendingList<TrendingPost> list)? onCounts,
   }) async {
-    final body = await _getTrendingFeed('post', cut, metric);
-    if (body == null) return null;
+    final got = await _getTrendingFeed('post', cut, metric);
+    if (got == null) return null;
+    final body = got.body;
     final meta = body['trending'] as Map<String, dynamic>?;
     if (meta == null) return null;
-    final items = body['items'] as List? ?? const [];
-    final entries = meta['entries'] as List? ?? const [];
-    final out = <TrendingPost>[];
-    for (var i = 0; i < items.length && i < entries.length; i++) {
-      final item = items[i];
-      final entry = entries[i];
-      if (item is! Map<String, dynamic> || entry is! Map) continue;
-      final m = _trendingPostUrl.firstMatch(item['url'] as String? ?? '');
-      if (m == null) continue;
-      final base = m.group(1)!, owner = m.group(2)!, slug = m.group(3)!;
-      var post = Post.fromFeedV1Item(
-        item,
-        channelOwnerAddress: owner,
-        channelSlug: slug,
-        serverAddress: base,
-        feedUrl: '$base/api/$owner/channels/$slug/json',
-        feedFoundAtAccountAddress: owner,
-      );
-      final ixUrl = post.interactionsUrl ?? '${post.url}/interactions';
-      final interactions = await RssParser.fetchInteractions(ixUrl,
-          signed: await PublicOSChannelSignin.shouldSign(post.url ?? ixUrl));
-      final mine = interactions?.items[post.uid];
-      if (mine != null) post = mine.applyTo(post);
-      post = post.withInteractionUrls(baseUrl: base, ownerAddress: owner, slug: slug);
-      out.add(TrendingPost(
-        post: post,
-        value: (entry['value'] as num?)?.toInt() ?? 0,
-        ssp: entry['ssp'] as String? ?? '',
-        verified: entry['verified'] == true,
-      ));
+    final parsed = _parseLatest(body, meta);
+    final key = _trendingCacheKey('post', cut, metric);
+    final stored = await _storedExploreCounts(key);
+    if (onDocument != null) {
+      onDocument(_trendingPostList(meta, parsed, _latestItems(stored)));
     }
-    return _trendingList(meta, out);
+    final counts = await _fetchExploreCounts(parsed, stored,
+        onBatch: onCounts == null
+            ? null
+            : (soFar) =>
+                onCounts(_trendingPostList(meta, parsed, _latestItems(soFar))));
+    await _keepExplore(key, got.raw, counts);
+    // Asked for the server's suggested window: keep it under the window it
+    // picked too, so that window's chip paints from the device as well.
+    final picked = meta['cut'] as String?;
+    if (cut == null && picked != null && picked.isNotEmpty) {
+      await _keepExplore(
+          _trendingCacheKey('post', picked, metric), got.raw, counts);
+    }
+    return _trendingPostList(meta, parsed, _latestItems(counts));
   }
 
-  /// Explore's Latest: the network's newest public posts from the user's own
-  /// SSP (`GET /api/stats/latest/feed`), in the list's order. Same document
-  /// of copies as [getTrendingPosts], so each post keeps its canonical URL and
-  /// everything it does goes home; each item's counts come from its own
-  /// interactions call, fetched in parallel batches (a list can hold 100).
-  /// null = nothing filled yet (`{"latest": null}`) or the request failed.
-  /// Reading this list records no read anywhere.
-  ///
-  /// [onDocument] fires once, as soon as the document is parsed and BEFORE
-  /// the per-post counts are fetched, with the posts carrying the counts kept
-  /// from the last visit (the counts are up to 100 calls, signed
-  /// where the reader signs, and took ~17 s on a phone while the document
-  /// itself arrived in under one). The returned list is the same posts in the
-  /// same order with fresh counts. Each good answer is kept on the device
-  /// (document + counts) for [getCachedLatestPosts].
-  static Future<LatestList?> getLatestPosts(
-      {void Function(LatestList list)? onDocument}) async {
-    String raw;
-    Map<String, dynamic> body;
+  /// The trending posts of one window as last kept on this device by
+  /// [getTrendingPosts], with the counts of that visit. No network. null =
+  /// nothing kept.
+  static Future<TrendingList<TrendingPost>?> getCachedTrendingPosts({
+    String? cut,
+    String metric = TrendingMetric.readers,
+  }) async {
+    final row = await _keptExplore(_trendingCacheKey('post', cut, metric));
+    if (row == null) return null;
     try {
-      final response = await PublicOSSsp.makeRequest('GET', '/api/stats/latest/feed');
-      if (response.statusCode != 200) {
-        Log.d(_tag, 'latest feed HTTP ${response.statusCode}');
-        return null;
-      }
-      raw = response.body;
-      body = jsonDecode(raw) as Map<String, dynamic>;
+      final body = jsonDecode(row.body);
+      if (body is! Map<String, dynamic>) return null;
+      final meta = body['trending'];
+      if (meta is! Map<String, dynamic>) return null;
+      return _trendingPostList(meta, _parseLatest(body, meta),
+          _latestItems(_decodeLatestCounts(row.interactions)));
     } catch (e) {
-      Log.d(_tag, 'latest feed failed: $e');
+      Log.d(_tag, 'trending cache read failed: $e');
       return null;
     }
-    final meta = body['latest'];
-    if (meta is! Map<String, dynamic>) return null;
-    final parsed = _parseLatest(body, meta);
+  }
 
-    // The counts of the last visit: shown until the fresh ones land, and kept
-    // for a post whose call fails this time.
-    final stored = await _storedLatestCounts();
-    if (onDocument != null) {
-      onDocument(_latestList(meta, parsed, _latestItems(stored)));
+  static TrendingList<TrendingPost> _trendingPostList(
+      Map<String, dynamic> meta,
+      List<_LatestParsed> parsed,
+      Map<String, ItemInteractions> counts) {
+    return _trendingList(meta, [
+      for (final p in parsed)
+        TrendingPost(
+          post: (counts[p.post.uid]?.applyTo(p.post) ?? p.post)
+              .withInteractionUrls(
+                  baseUrl: p.base, ownerAddress: p.owner, slug: p.slug),
+          value: (p.entry['value'] as num?)?.toInt() ?? 0,
+          ssp: p.entry['ssp'] as String? ?? '',
+          verified: p.entry['verified'] == true,
+        ),
+    ]);
+  }
+
+  /// An Explore list's row in the feed cache: one per session, kind, window
+  /// and metric (`body` = the document as served, `interactions` = `{"items":
+  /// {uid: entry}}` built from the per-post answers). Not a URL, so no feed
+  /// can collide with it; swept by the cache's 7-day rule like any row.
+  /// A null [cut] is the server's suggested window.
+  static String _trendingCacheKey(String kind, String? cut, String metric) =>
+      'explore:hot:$kind:${cut ?? ''}:$metric';
+
+  static Future<db.FeedCacheData?> _keptExplore(String key) async {
+    final scope = PublicOS.sessionBlockchainAddress;
+    if (scope == null) return null;
+    try {
+      final rows = await PublicOS.database.getCachedFeeds([key], scope);
+      if (rows.isEmpty || rows.first.body.isEmpty) return null;
+      return rows.first;
+    } catch (e) {
+      Log.d(_tag, 'explore cache read failed: $e');
+      return null;
     }
+  }
 
+  static Future<void> _keepExplore(
+      String key, String raw, Map<String, dynamic>? counts) async {
+    final scope = PublicOS.sessionBlockchainAddress;
+    if (scope == null) return;
+    try {
+      await PublicOS.database.upsertCachedFeed(db.FeedCacheCompanion.insert(
+        feedUrl: key,
+        sessionAddress: scope,
+        body: raw,
+        fetchedAt: DateTime.now().millisecondsSinceEpoch,
+        interactions: counts == null
+            ? const Value.absent()
+            : Value(jsonEncode({'items': counts})),
+      ));
+    } catch (e) {
+      Log.e(_tag, 'explore cache write failed: $e');
+    }
+  }
+
+  /// Each post's own interactions call, in parallel batches (plain, or signed
+  /// where the reader signs that channel). A post whose call fails keeps its
+  /// [stored] entry. Returns `{uid: entry}`.
+  ///
+  /// [onBatch] fires after every batch but the last with the counts so far
+  /// laid over [stored], so a list can show them as they arrive.
+  static Future<Map<String, dynamic>> _fetchExploreCounts(
+      List<_LatestParsed> parsed, Map<String, dynamic> stored,
+      {void Function(Map<String, dynamic> soFar)? onBatch}) async {
     Future<MapEntry<String, Map<String, dynamic>>?> countsOf(_LatestParsed p) async {
       final post = p.post;
       try {
@@ -3381,22 +3654,65 @@ extension PublicOSChannels on PublicOS {
       for (final e in got) {
         if (e != null) counts[e.key] = e.value;
       }
-    }
-
-    final scope = PublicOS.sessionBlockchainAddress;
-    if (scope != null) {
-      try {
-        await PublicOS.database.upsertCachedFeed(db.FeedCacheCompanion.insert(
-          feedUrl: _latestCacheKey,
-          sessionAddress: scope,
-          body: raw,
-          fetchedAt: DateTime.now().millisecondsSinceEpoch,
-          interactions: Value(jsonEncode({'items': counts})),
-        ));
-      } catch (e) {
-        Log.e(_tag, 'latest cache write failed: $e');
+      if (onBatch != null && end < parsed.length) {
+        onBatch({...stored, ...counts});
       }
     }
+    return counts;
+  }
+
+  /// Explore's Latest: the network's newest public posts from the user's own
+  /// SSP (`GET /api/stats/latest/feed`), in the list's order. Same document
+  /// of copies as [getTrendingPosts], so each post keeps its canonical URL and
+  /// everything it does goes home; each item's counts come from its own
+  /// interactions call, fetched in parallel batches (a list can hold 100).
+  /// null = nothing filled yet (`{"latest": null}`) or the request failed.
+  /// Reading this list records no read anywhere.
+  ///
+  /// [onDocument] fires once, as soon as the document is parsed and BEFORE
+  /// the per-post counts are fetched, with the posts carrying the counts kept
+  /// from the last visit (the counts are up to 100 calls, signed
+  /// where the reader signs, and took ~17 s on a phone while the document
+  /// itself arrived in under one). The returned list is the same posts in the
+  /// same order with fresh counts. Each good answer is kept on the device
+  /// (document + counts) for [getCachedLatestPosts].
+  ///
+  /// [onCounts] fires as each batch of counts answers (all but the last, which
+  /// is the returned list), with the same posts carrying the counts known so
+  /// far (the list drops its loader at the document and the counts change
+  /// on screen as they arrive).
+  static Future<LatestList?> getLatestPosts(
+      {void Function(LatestList list)? onDocument,
+      void Function(LatestList list)? onCounts}) async {
+    String raw;
+    Map<String, dynamic> body;
+    try {
+      final response = await PublicOSSsp.makeRequest('GET', '/api/stats/latest/feed');
+      if (response.statusCode != 200) {
+        Log.d(_tag, 'latest feed HTTP ${response.statusCode}');
+        return null;
+      }
+      raw = response.body;
+      body = jsonDecode(raw) as Map<String, dynamic>;
+    } catch (e) {
+      Log.d(_tag, 'latest feed failed: $e');
+      return null;
+    }
+    final meta = body['latest'];
+    if (meta is! Map<String, dynamic>) return null;
+    final parsed = _parseLatest(body, meta);
+
+    // The counts of the last visit: shown until the fresh ones land, and kept
+    // for a post whose call fails this time.
+    final stored = await _storedExploreCounts(_latestCacheKey);
+    if (onDocument != null) {
+      onDocument(_latestList(meta, parsed, _latestItems(stored)));
+    }
+    final counts = await _fetchExploreCounts(parsed, stored,
+        onBatch: onCounts == null
+            ? null
+            : (soFar) => onCounts(_latestList(meta, parsed, _latestItems(soFar))));
+    await _keepExplore(_latestCacheKey, raw, counts);
     return _latestList(meta, parsed, _latestItems(counts));
   }
 
@@ -3404,18 +3720,15 @@ extension PublicOSChannels on PublicOS {
   /// the counts of that visit. No network. null = nothing kept (first run, a
   /// new session, or older than the feed cache's 7 days).
   static Future<LatestList?> getCachedLatestPosts() async {
-    final scope = PublicOS.sessionBlockchainAddress;
-    if (scope == null) return null;
+    final row = await _keptExplore(_latestCacheKey);
+    if (row == null) return null;
     try {
-      final rows =
-          await PublicOS.database.getCachedFeeds([_latestCacheKey], scope);
-      if (rows.isEmpty || rows.first.body.isEmpty) return null;
-      final body = jsonDecode(rows.first.body);
+      final body = jsonDecode(row.body);
       if (body is! Map<String, dynamic>) return null;
       final meta = body['latest'];
       if (meta is! Map<String, dynamic>) return null;
       return _latestList(meta, _parseLatest(body, meta),
-          _latestItems(_decodeLatestCounts(rows.first.interactions)));
+          _latestItems(_decodeLatestCounts(row.interactions)));
     } catch (e) {
       Log.d(_tag, 'latest cache read failed: $e');
       return null;
@@ -3439,19 +3752,8 @@ extension PublicOSChannels on PublicOS {
     }
   }
 
-  static Future<Map<String, dynamic>> _storedLatestCounts() async {
-    final scope = PublicOS.sessionBlockchainAddress;
-    if (scope == null) return const {};
-    try {
-      final rows =
-          await PublicOS.database.getCachedFeeds([_latestCacheKey], scope);
-      return rows.isEmpty
-          ? const {}
-          : _decodeLatestCounts(rows.first.interactions);
-    } catch (_) {
-      return const {};
-    }
-  }
+  static Future<Map<String, dynamic>> _storedExploreCounts(String key) async =>
+      _decodeLatestCounts((await _keptExplore(key))?.interactions);
 
   static Map<String, ItemInteractions> _latestItems(Map<String, dynamic> raw) =>
       FeedInteractions.fromJson({'items': raw}).items;
@@ -3498,7 +3800,6 @@ extension PublicOSChannels on PublicOS {
           channelSlug: slug,
           serverAddress: base,
           feedUrl: '$base/api/$owner/channels/$slug/json',
-          feedFoundAtAccountAddress: owner,
         ),
         base: base,
         owner: owner,
@@ -3511,14 +3812,44 @@ extension PublicOSChannels on PublicOS {
 
   /// The trending channels of one window and one list, in rank order. Each
   /// carries its channel URL on its own server; open [TrendingChannel.feedUrl]
-  /// to read it there (where the read counts).
+  /// to read it there (where the read counts). Each good answer is kept on
+  /// the device for [getCachedTrendingChannels].
   static Future<TrendingList<TrendingChannel>?> getTrendingChannels({
     String? cut,
     String metric = TrendingMetric.readers,
   }) async {
-    final body = await _getTrendingFeed('feed', cut, metric);
-    final meta = body?['trending'] as Map<String, dynamic>?;
-    if (meta == null) return null;
+    final got = await _getTrendingFeed('feed', cut, metric);
+    final meta = got?.body['trending'];
+    if (got == null || meta is! Map<String, dynamic>) return null;
+    await _keepExplore(_trendingCacheKey('feed', cut, metric), got.raw, null);
+    final picked = meta['cut'] as String?;
+    if (cut == null && picked != null && picked.isNotEmpty) {
+      await _keepExplore(
+          _trendingCacheKey('feed', picked, metric), got.raw, null);
+    }
+    return _trendingChannelList(meta);
+  }
+
+  /// The trending channels of one window as last kept on this device by
+  /// [getTrendingChannels]. No network. null = nothing kept.
+  static Future<TrendingList<TrendingChannel>?> getCachedTrendingChannels({
+    String? cut,
+    String metric = TrendingMetric.readers,
+  }) async {
+    final row = await _keptExplore(_trendingCacheKey('feed', cut, metric));
+    if (row == null) return null;
+    try {
+      final body = jsonDecode(row.body);
+      final meta = body is Map<String, dynamic> ? body['trending'] : null;
+      return meta is Map<String, dynamic> ? _trendingChannelList(meta) : null;
+    } catch (e) {
+      Log.d(_tag, 'trending cache read failed: $e');
+      return null;
+    }
+  }
+
+  static TrendingList<TrendingChannel> _trendingChannelList(
+      Map<String, dynamic> meta) {
     final out = <TrendingChannel>[];
     for (final e in meta['channels'] as List? ?? const []) {
       if (e is! Map) continue;

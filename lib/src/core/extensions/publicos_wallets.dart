@@ -2,6 +2,9 @@ import 'dart:async';
 import 'dart:convert';
 import 'dart:typed_data';
 import 'package:publicos_core/src/core/core.dart';
+import 'package:publicos_core/src/database/database.dart'
+    show WalletTransferRow, WalletTransfersCompanion;
+import 'package:publicos_core/src/models/record_model.dart';
 import 'package:publicos_core/src/utils/log.dart';
 import 'package:publicos_core/src/utils/eip712_consent.dart' as eip712;
 import 'package:publicos_core/src/utils/ed25519.dart' as ed;
@@ -577,6 +580,212 @@ extension PublicOSWallets on PublicOS {
         return byBlock != 0 ? byBlock : b.logIndex.compareTo(a.logIndex);
       });
     return list.length > limit ? list.sublist(0, limit) : list;
+  }
+
+  // ---------------------------------------------------------------------------
+  // Stored history: the `wallet_transfers` table
+  // ---------------------------------------------------------------------------
+  //
+  // [getRecentTransfers] above reads the chain and keeps nothing. These are
+  // what the Wallet tab uses now: [getTransferHistory] reads the device
+  // (instant, paged), [syncTransferHistory] brings the device up to the head
+  // (the whole chain the first time, only the unscanned blocks after), and
+  // [deleteTransferHistory] forgets a wallet.
+
+  /// Blocks re-read behind the marker on every sync, so a transfer in a block
+  /// that was replaced right after it was scanned is still picked up. Re-seen
+  /// rows are ignored by the table's unique key.
+  static const int _historyOverlap = 12;
+
+  /// Block-time lookups made at once while filling history. One at a time was
+  /// most of the wait on a busy wallet.
+  static const int _tsBatch = 8;
+
+  /// Syncs running now, by `chain:wallet`, so two callers share one.
+  static final Map<String, Future<bool>> _historySyncs = {};
+
+  /// Settings key of a wallet's "next block to scan" marker. 0 or absent =
+  /// this wallet's history was never filled on this device.
+  static String transferHistoryCursorKey(int chainId, EthereumAddress wallet) =>
+      'wallet_history_next_${chainId}_${wallet.eip55With0x.toLowerCase()}';
+
+  static Future<int> _readHistoryCursor(
+      int chainId, EthereumAddress wallet) async {
+    try {
+      final rec = await PublicOSSettings.getSetting(
+          transferHistoryCursorKey(chainId, wallet));
+      return int.tryParse(rec?.value ?? '') ?? 0;
+    } catch (_) {
+      return 0;
+    }
+  }
+
+  static Future<void> _writeHistoryCursor(
+      int chainId, EthereumAddress wallet, int block) async {
+    final key = transferHistoryCursorKey(chainId, wallet);
+    await PublicOSSettings.setSetting(
+      key,
+      Record.asSettings(key: key, value: block.toString(), isSystem: true),
+    );
+  }
+
+  /// Has this wallet's history ever been filled on this device? False on the
+  /// first visit, when [getTransferHistory] is empty because nothing was read
+  /// yet rather than because the wallet is quiet.
+  static Future<bool> hasTransferHistory(
+    EthereumAddress wallet, {
+    required int chainId,
+  }) async =>
+      (await _readHistoryCursor(chainId, wallet)) > 0;
+
+  /// One page of [wallet]'s stored history, newest first. No chain request.
+  /// Pass the last transfer of the previous page as [before] for the next one.
+  static Future<List<TokenTransfer>> getTransferHistory(
+    EthereumAddress wallet, {
+    required int chainId,
+    int limit = 25,
+    TokenTransfer? before,
+  }) async {
+    final session = PublicOS.sessionBlockchainAddress;
+    if (session == null) return [];
+    final rows = await PublicOS.database.getWalletTransfers(
+      session,
+      chainId,
+      wallet.eip55With0x,
+      limit: limit,
+      beforeBlock: before?.blockNumber,
+      beforeLogIndex: before?.logIndex,
+    );
+    return [for (final r in rows) _transferFromRow(r)];
+  }
+
+  static TokenTransfer _transferFromRow(WalletTransferRow r) => TokenTransfer(
+        from: EthereumAddress.fromHex(r.fromAddress),
+        to: EthereumAddress.fromHex(r.toAddress),
+        rawAmount: BigInt.tryParse(r.amount) ?? BigInt.zero,
+        blockNumber: r.blockNumber,
+        timestamp: DateTime.fromMillisecondsSinceEpoch(r.timestamp),
+        txHash: r.txHash,
+        logIndex: r.logIndex,
+      );
+
+  /// Bring [wallet]'s stored history up to the chain's head. Returns true when
+  /// transfers were found in the blocks scanned (the caller re-reads its page).
+  ///
+  /// The first time this is the whole chain; after that only the blocks since
+  /// the wallet's marker. The marker moves only past a window that was read
+  /// and stored, so a failed request is retried from the same block next time
+  /// (an empty window and a failed one are not the same thing). Never throws.
+  static Future<bool> syncTransferHistory(
+    EthereumAddress wallet, {
+    required int chainId,
+  }) {
+    final id = '$chainId:${wallet.eip55With0x.toLowerCase()}';
+    return _historySyncs[id] ??= _syncTransferHistory(wallet, chainId)
+        .whenComplete(() => _historySyncs.remove(id));
+  }
+
+  static Future<bool> _syncTransferHistory(
+      EthereumAddress wallet, int chainId) async {
+    var found = false;
+    try {
+      if (chainId != PublicOS.CHAIN_ID) return false; // PublicOS only, as above
+      final session = PublicOS.sessionBlockchainAddress;
+      final token = PublicOSBsp.publicOSTokenAddress;
+      if (session == null || token == null) return false;
+
+      final head = await PublicOS.web3Client.getBlockNumber();
+      var next = await _readHistoryCursor(chainId, wallet);
+      if (next > head + 1) {
+        // The marker is ahead of the chain: the chain was started again.
+        // What is stored belongs to the old one.
+        await PublicOS.database
+            .deleteWalletTransfers(session, chainId, wallet.eip55With0x);
+        next = 0;
+      }
+      var from = next <= 0 ? 0 : next - _historyOverlap;
+      if (from < 0) from = 0;
+
+      final topics = [addressTopic(wallet)];
+      final tsCache = <int, int>{};
+      for (var lo = from; lo <= head; lo += _txWindow) {
+        final hi = (lo + _txWindow - 1) > head ? head : (lo + _txWindow - 1);
+        // `from` and `to` are two calls: getLogs only ORs inside one position.
+        final logs = [
+          ...await transferLogs(
+              token: token,
+              fromBlock: lo,
+              toBlock: hi,
+              topicPos: 1,
+              addressTopics: topics),
+          ...await transferLogs(
+              token: token,
+              fromBlock: lo,
+              toBlock: hi,
+              topicPos: 2,
+              addressTopics: topics),
+        ];
+        // Block times first, a few at a time; the decode below then finds
+        // every one in the cache.
+        final blocks = <int>{
+          for (final l in logs)
+            if (l.blockNum != null && !tsCache.containsKey(l.blockNum))
+              l.blockNum!
+        }.toList();
+        for (var i = 0; i < blocks.length; i += _tsBatch) {
+          final end =
+              (i + _tsBatch) > blocks.length ? blocks.length : (i + _tsBatch);
+          await Future.wait(
+              [for (final b in blocks.sublist(i, end)) _blockTs(b, tsCache)]);
+        }
+        final byId = <String, TokenTransfer>{};
+        for (final log in logs) {
+          final t = await decodeTransferLog(log, tsCache);
+          if (t != null) byId['${t.txHash}:${t.logIndex}'] = t;
+        }
+        if (byId.isNotEmpty) {
+          await PublicOS.database.insertWalletTransfers([
+            for (final t in byId.values)
+              WalletTransfersCompanion.insert(
+                sessionAddress: session,
+                chainId: chainId,
+                wallet: wallet.eip55With0x.toLowerCase(),
+                token: token.eip55With0x.toLowerCase(),
+                fromAddress: t.from.eip55With0x,
+                toAddress: t.to.eip55With0x,
+                amount: t.rawAmount.toString(),
+                blockNumber: t.blockNumber,
+                logIndex: t.logIndex,
+                txHash: t.txHash,
+                timestamp: t.timestamp.millisecondsSinceEpoch,
+              ),
+          ]);
+          found = true;
+        }
+        await _writeHistoryCursor(chainId, wallet, hi + 1);
+      }
+    } catch (e) {
+      // Stops here with the marker where the last good window left it.
+      Log.w(_tag, 'syncTransferHistory halted: $e');
+    }
+    return found;
+  }
+
+  /// Forget [wallet]'s stored history and its marker (the wallet was unlinked,
+  /// or its key deleted). The next visit, if there is one, fills it again.
+  static Future<void> deleteTransferHistory(
+    EthereumAddress wallet, {
+    required int chainId,
+  }) async {
+    try {
+      final session = PublicOS.sessionBlockchainAddress;
+      if (session == null) return;
+      await PublicOS.database
+          .deleteWalletTransfers(session, chainId, wallet.eip55With0x);
+      await _writeHistoryCursor(chainId, wallet, 0);
+    } catch (e) {
+      Log.w(_tag, 'deleteTransferHistory failed: $e');
+    }
   }
 
   /// One Transfer `getLogs` call, OR-matching ANY of [addressTopics] at

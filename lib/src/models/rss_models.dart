@@ -40,6 +40,10 @@ class ParsedFeed {
 
   /// `channel.posting` — `'open'` marks a forum channel. Null for the open web.
   final String? postingPolicy;
+  /// The channel's `layout` (`feed` | `forum`): how the owner wants it
+  /// drawn. Null when the server sent none; read it through
+  /// [channelLayoutOf] with [postingPolicy] for the fallback.
+  final String? layout;
 
   /// `channel.access.private` — true when this is a private channel the
   /// (approved) reader is seeing. Drives the composer's media door. Null for
@@ -132,6 +136,7 @@ class ParsedFeed {
     this.version,
     this.stats,
     this.postingPolicy,
+    this.layout,
     this.isPrivate,
     this.sensitive,
     this.tags,
@@ -182,6 +187,7 @@ class ParsedFeed {
     String? version,
     ChannelStats? stats,
     String? postingPolicy,
+    String? layout,
     bool? isPrivate,
     bool? sensitive,
     List<String>? tags,
@@ -210,6 +216,7 @@ class ParsedFeed {
         version: version ?? this.version,
         stats: stats ?? this.stats,
         postingPolicy: postingPolicy ?? this.postingPolicy,
+        layout: layout ?? this.layout,
         isPrivate: isPrivate ?? this.isPrivate,
         sensitive: sensitive ?? this.sensitive,
         tags: tags ?? this.tags,

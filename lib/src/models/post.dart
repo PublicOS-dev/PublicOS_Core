@@ -1,4 +1,6 @@
-import 'package:publicos_core/src/utils/channel_url.dart' show postRefOf;
+import 'package:publicos_core/src/utils/channel_claim.dart';
+import 'package:publicos_core/src/utils/channel_url.dart'
+    show postRefOf, channelBaseOf;
 import 'package:publicos_core/src/utils/log.dart';
 import 'package:wallet/wallet.dart';
 
@@ -597,6 +599,22 @@ class Post {
     final author = json['author'] as String? ?? '';
     final audio = json['audio'];
 
+    // A post read by its own address (and so every post in Latest and Hot,
+    // which copy that read) carries its channel's data: the title to show,
+    // and the owner's claim, which is checked once per channel
+    // ([ChannelClaims]). A post inside a channel's feed does not; its caller
+    // passes [feedTitle] from the document.
+    final channel = json['channel'];
+    String? channelTitle;
+    if (channel is Map) {
+      channelTitle = _nonEmpty(channel['title']);
+      final base = url == null ? null : channelBaseOf(url);
+      final claim = channel['claim'];
+      if (base != null && claim is Map) {
+        ChannelClaims.remember(base, Map<String, dynamic>.from(claim));
+      }
+    }
+
     return Post(
       uid: json['id'] as String? ?? '',
       title: json['title'] as String? ?? '',
@@ -637,7 +655,7 @@ class Post {
       interactionsUrl: _nonEmpty(json['interactions_url']),
       postAuthorAddress: isSigned && _isAddress(author) ? author : null,
       feedFoundAtAccountAddress: feedFoundAtAccountAddress,
-      feedTitle: feedTitle,
+      feedTitle: feedTitle ?? channelTitle,
       feedUrl: feedUrl,
       channelSlug: channelSlug ?? ref?.slug,
       channelOwnerAddress: channelOwnerAddress ?? ref?.owner,

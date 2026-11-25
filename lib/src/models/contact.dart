@@ -131,8 +131,17 @@ class Contact {
   /// [verifiedNftBannerData].
   final String? verifiedNftBanner;
 
-  /// User-set bookmark flag. null = unset (DB default false). Reserved for an
-  /// upcoming real-vs-searched contact distinction; not wired to UI yet.
+  /// The account's MainSafe address (EIP-55), once known. Permanent on chain,
+  /// so it is stored once and never re-asked: `PublicOSContacts.saveContact`
+  /// fills it in the background when missing, `PublicOSContacts.mainSafeOf`
+  /// reads it (and asks the chain only when nothing is kept). null = not
+  /// known yet, never "has none".
+  final String? mainSafe;
+
+  /// The STAR: the user marked this contact as one they want
+  /// chain notifications about. The column keeps its old name. Read it;
+  /// never write it through `saveContact` (which ignores it):
+  /// `PublicOSContacts.setStarred` is the only writer. null = not read.
   final bool? bookmarked;
 
   // ── Group stub ──────────────────────────────────────────────────────────
@@ -168,6 +177,7 @@ class Contact {
     this.isPublicOrg,
     this.verifiedNftAvatar,
     this.verifiedNftBanner,
+    this.mainSafe,
     this.bookmarked,
   });
 
@@ -418,6 +428,7 @@ class Contact {
     bool? isPublicOrg,
     String? verifiedNftAvatar,
     String? verifiedNftBanner,
+    String? mainSafe,
     bool? bookmarked,
   }) {
     return Contact(
@@ -442,6 +453,7 @@ class Contact {
       isPublicOrg: isPublicOrg ?? this.isPublicOrg,
       verifiedNftAvatar: verifiedNftAvatar ?? this.verifiedNftAvatar,
       verifiedNftBanner: verifiedNftBanner ?? this.verifiedNftBanner,
+      mainSafe: mainSafe ?? this.mainSafe,
       bookmarked: bookmarked ?? this.bookmarked,
     );
   }
@@ -471,6 +483,7 @@ class Contact {
       if (isPublicOrg != null) 'isPublicOrg': isPublicOrg,
       if (verifiedNftAvatar != null) 'verifiedNftAvatar': verifiedNftAvatar,
       if (verifiedNftBanner != null) 'verifiedNftBanner': verifiedNftBanner,
+      if (mainSafe != null) 'mainSafe': mainSafe,
       if (bookmarked != null) 'bookmarked': bookmarked,
     };
   }
@@ -513,6 +526,7 @@ class Contact {
       isPublicOrg: json['isPublicOrg'] as bool?,
       verifiedNftAvatar: json['verifiedNftAvatar'] as String?,
       verifiedNftBanner: json['verifiedNftBanner'] as String?,
+      mainSafe: json['mainSafe'] as String?,
       bookmarked: json['bookmarked'] as bool?,
     );
   }
