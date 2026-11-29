@@ -3,7 +3,7 @@ import 'dart:io';
 import 'dart:math';
 import 'dart:typed_data';
 
-import 'package:flutter/foundation.dart' show compute, kIsWeb;
+import 'package:flutter/foundation.dart' show compute, kIsWeb, visibleForTesting;
 import 'package:local_auth/local_auth.dart';
 import 'package:path_provider/path_provider.dart';
 import 'package:pointycastle/export.dart'
@@ -32,10 +32,8 @@ extension PublicOSAuth on PublicOS {
     try {
       PublicOS.isAuthenticated = await PublicOS.localAuth.authenticate(
         localizedReason: 'Authenticate to access PublicOS',
-        options: const AuthenticationOptions(
-          stickyAuth: true,
-          biometricOnly: false,
-        ),
+        biometricOnly: false,
+        persistAcrossBackgrounding: true, // local_auth 3: was stickyAuth
       );
 
       return PublicOS.isAuthenticated || PublicOS.debugNoAuthNeeded;
@@ -62,9 +60,10 @@ extension PublicOSAuth on PublicOS {
   /// The PIN is a screen in front of the app, exactly like [authenticate]:
   /// it does not encrypt the stored keys.
   ///
-  /// Once a PIN exists it stays the gate, even if the device later gets a
-  /// lock. Otherwise whoever holds an unlocked phone could set a screen lock
-  /// of their own and walk in through [authenticate].
+  /// Once a PIN exists it stays the gate at boot, even if the device later
+  /// gets a lock. Otherwise whoever holds an unlocked phone could set a
+  /// screen lock of their own and walk in through [authenticate]. The only
+  /// way to drop it is [removePin], from inside the app.
 
   static const int pinLength = 6;
   static const int pinMaxAttempts = 10;
@@ -178,6 +177,48 @@ extension PublicOSAuth on PublicOS {
     return fails + 1 >= pinMaxAttempts ? PinCheck.locked : PinCheck.wrong;
   }
 
+  /// Test seam for [deviceLockConfirmed]; null asks the platform.
+  @visibleForTesting
+  static Future<bool> Function()? deviceLockProbe;
+
+  /// Strict twin of [deviceHasLock] for [removePin]: a failure to ask is a
+  /// no, because here a wrong yes would leave the app with no gate at all.
+  static Future<bool> deviceLockConfirmed() async {
+    if (kIsWeb) return false;
+    try {
+      return deviceLockProbe != null
+          ? await deviceLockProbe!()
+          : await PublicOS.localAuth.isDeviceSupported();
+    } catch (e) {
+      Log.e('Auth', 'isDeviceSupported failed: $e');
+      return false;
+    }
+  }
+
+  /// Turn the app PIN off, handing the gate back to the device's lock.
+  /// Called from inside the app (Settings), so the person is already past
+  /// the PIN; it is asked again anyway, and a wrong one counts as a try.
+  /// Refused while the device has no lock. If the lock is removed later,
+  /// [authGate] answers [AuthGate.noLock] at the next boot and the person
+  /// is asked to choose again.
+  static Future<PinRemoval> removePin(String pin) async {
+    if (!await hasPin()) return PinRemoval.removed;
+    if (!await deviceLockConfirmed()) return PinRemoval.noDeviceLock;
+    switch (await verifyPin(pin)) {
+      case PinCheck.wrong:
+        return PinRemoval.wrong;
+      case PinCheck.locked:
+        return PinRemoval.locked;
+      case PinCheck.ok:
+        // Hash first: if this stops halfway, there is no PIN rather than a
+        // PIN nobody can check.
+        await _pinDelete(_pinHashKey);
+        await _pinDelete(_pinSaltKey);
+        await _pinDelete(_pinFailsKey);
+        return PinRemoval.removed;
+    }
+  }
+
   /// The way out of a forgotten or locked PIN: delete everything this app
   /// keeps on the device. Needs no authentication on purpose: it gives
   /// access to nothing. Best effort, each step on its own; the caller closes
@@ -271,3 +312,7 @@ enum AuthGate {
 }
 
 enum PinCheck { ok, wrong, locked }
+
+/// What [PublicOSAuth.removePin] did. `noDeviceLock`: refused, the device
+/// has no lock to hand the gate to (no try was counted).
+enum PinRemoval { removed, wrong, locked, noDeviceLock }

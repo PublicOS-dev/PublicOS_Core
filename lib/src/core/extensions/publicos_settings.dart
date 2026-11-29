@@ -1,5 +1,14 @@
+import 'dart:async';
 import 'dart:convert';
+import 'dart:typed_data';
 import 'package:drift/drift.dart';
+import 'package:flutter/foundation.dart' show ValueNotifier;
+import 'package:publicos_core/src/core/extensions/publicos_contacts.dart';
+import 'package:publicos_core/src/core/extensions/publicos_feed_lists.dart';
+import 'package:publicos_core/src/core/extensions/publicos_ssp.dart';
+import 'package:publicos_core/src/utils/settings_file_codec.dart';
+import 'package:publicos_core/src/utils/settings_sync_run.dart';
+import 'package:wallet/wallet.dart' show EthereumAddress;
 import 'package:publicos_core/src/core/core.dart';
 import 'package:publicos_core/src/core/extensions/publicos_bsp.dart';
 import 'package:publicos_core/src/database/database.dart';
@@ -111,8 +120,7 @@ extension PublicOSSettings on PublicOS {
   /// CONVENIENCE METHODS FOR SPECIFIC SETTINGS
   ///*********************************************
 
-  /// Reader-wide default for feed sign-in:
-  /// ON = sign every channel the user has not denied; writes NO
+  /// Reader-wide default for feed sign-in: ON = sign every channel the user has not denied; writes NO
   /// per-channel decision. Default OFF. Local, per session.
   ///
   /// A typed wrapper (not a UI-only key): Core's own
@@ -500,6 +508,257 @@ extension PublicOSSettings on PublicOS {
     } catch (e) {
       Log.e(_tag, 'Error setting background notifications: $e');
       return false;
+    }
+  }
+
+  ///*********************************************
+  /// SETTINGS SYNC
+  ///
+  /// The user's reading lists, bookmarks (with their lists) and starred
+  /// contacts, kept the same on every device of the account through one
+  /// encrypted file on the account's SSP. Off until the user turns it on.
+  /// Core runs it by itself: after login, when the app comes back, every few
+  /// minutes while it is open, and when the user asks. An app only shows the
+  /// switch, listens to [settingsSyncChanges] to redraw, and passes
+  /// [onAppResumed].
+  ///
+  /// The rules and the file are in `SettingsSyncRun` / `SettingsFileCodec`
+  /// (`lib/src/utils/`); the server side is my_rss_server, a private file of
+  /// kind `settings`.
+  ///*********************************************
+
+  /// What the settings switch and its "last synced" line show.
+  static final ValueNotifier<SettingsSyncStatus> settingsSyncStatus =
+      ValueNotifier(const SettingsSyncStatus());
+
+  /// Goes up by one each time a sync changed local rows (a list, a bookmark
+  /// or a star arrived from another device): screens that show them reload.
+  static final ValueNotifier<int> settingsSyncChanges = ValueNotifier(0);
+
+  static const Duration _syncEvery = Duration(minutes: 3);
+  static Timer? _syncTimer;
+  static Future<SettingsSyncOutcome?>? _syncRunning;
+
+  static Future<bool> getSettingsSyncEnabled() async {
+    final session = PublicOS.sessionBlockchainAddress;
+    if (session == null) return false;
+    try {
+      return (await SettingsSyncMemory.load(PublicOS.database, session)).enabled;
+    } catch (_) {
+      return false;
+    }
+  }
+
+  /// Turns the sync on or off for this device. Turning it on runs it once.
+  /// Turning it off leaves the file on the server and the other devices as
+  /// they are.
+  static Future<void> setSettingsSyncEnabled(bool enabled) async {
+    final session = PublicOS.sessionBlockchainAddress;
+    if (session == null) return;
+    final state = await SettingsSyncMemory.load(PublicOS.database, session);
+    state.enabled = enabled;
+    await state.save(PublicOS.database, session);
+    Log.i(_tag, '[SETTINGS-SYNC] ${enabled ? 'on' : 'off'}');
+    if (enabled) {
+      startSettingsSync();
+    } else {
+      _syncTimer?.cancel();
+      _syncTimer = null;
+      settingsSyncStatus.value = const SettingsSyncStatus();
+    }
+  }
+
+  /// Called by Core after a login: one run now, then one every few minutes.
+  /// Does nothing while the switch is off.
+  static void startSettingsSync() {
+    _syncTimer?.cancel();
+    _syncTimer = Timer.periodic(_syncEvery, (_) => syncSettingsNow());
+    unawaited(syncSettingsNow());
+  }
+
+  /// Called by Core at logout.
+  static void stopSettingsSync() {
+    _syncTimer?.cancel();
+    _syncTimer = null;
+    settingsSyncStatus.value = const SettingsSyncStatus();
+  }
+
+  /// The app came back to the foreground.
+  static void onAppResumed() => unawaited(syncSettingsNow());
+
+  /// One sync run ("Sync now"). Returns null when the switch is off, nobody
+  /// is logged in, or the run failed (the reason is in [settingsSyncStatus]).
+  /// A call made while a run is under way waits for that run.
+  static Future<SettingsSyncOutcome?> syncSettingsNow() {
+    final running = _syncRunning;
+    if (running != null) return running;
+    final run = _syncOnce();
+    _syncRunning = run;
+    return run.whenComplete(() => _syncRunning = null);
+  }
+
+  static Future<SettingsSyncOutcome?> _syncOnce() async {
+    final session = PublicOS.sessionBlockchainAddress;
+    final account = PublicOS.myPublicosAddress;
+    final key = PublicOS.currentBlockchainPrivateKey;
+    if (!PublicOS.isAuthenticated ||
+        session == null ||
+        account == null ||
+        key == null) {
+      return null;
+    }
+    final database = PublicOS.database;
+    try {
+      if (!(await SettingsSyncMemory.load(database, session)).enabled) {
+        return null;
+      }
+    } catch (e) {
+      Log.w(_tag, '[SETTINGS-SYNC] could not read its memory: $e');
+      return null;
+    }
+
+    final before = settingsSyncStatus.value;
+    settingsSyncStatus.value = before.copyWith(running: true);
+    try {
+      // The default bookmark list exists, and holds the bookmarks that are in
+      // no list, before anything is compared.
+      await PublicOSFeedLists.getBookmarkLists();
+
+      final raw = key.privateKey;
+      final priv = Uint8List(32);
+      final take = raw.length > 32 ? 32 : raw.length;
+      priv.setRange(32 - take, 32, raw.sublist(raw.length - take));
+
+      final run = SettingsSyncRun(
+        db: database,
+        session: session,
+        account: account,
+        privKey: priv,
+        port: _SspSettingsPort(account),
+        onMissingContacts: _starFetched,
+      );
+      final outcome = await run.run();
+      if (PublicOS.sessionBlockchainAddress != session) return null;
+      final state = await SettingsSyncMemory.load(database, session);
+      settingsSyncStatus.value = SettingsSyncStatus(
+        outcome: outcome,
+        lastOk: state.lastOk == null
+            ? before.lastOk
+            : DateTime.fromMillisecondsSinceEpoch(state.lastOk!),
+      );
+      if (run.localChanged) settingsSyncChanges.value++;
+      Log.i(_tag, '[SETTINGS-SYNC] ${outcome.name}'
+          '${run.localChanged ? ', local rows changed (${run.localChangeSummary})' : ''}'
+          '${run.notStored.isEmpty ? '' : ', could not store: ${run.notStored.join(' ')}'}');
+      return outcome;
+    } catch (e) {
+      Log.w(_tag, '[SETTINGS-SYNC] failed: $e');
+      settingsSyncStatus.value =
+          SettingsSyncStatus(lastOk: before.lastOk, error: e.toString());
+      return null;
+    }
+  }
+
+  /// Accounts another device starred that this one does not hold as a
+  /// contact: fetch each and star it. One that can not be fetched now is
+  /// tried again on the next run.
+  static Future<void> _starFetched(List<String> accounts) async {
+    var any = false;
+    for (final a in accounts) {
+      try {
+        final address = EthereumAddress.fromHex(a);
+        // The root org counts as starred without a row: nothing to store.
+        if (PublicOSContacts.isAlwaysStarred(address)) continue;
+        final contact = await PublicOSContacts.getContact(address);
+        if (contact != null && await PublicOSContacts.setStarred(contact, true)) {
+          any = true;
+        }
+      } catch (e) {
+        Log.w(_tag, '[SETTINGS-SYNC] could not star $a yet: $e');
+      }
+    }
+    if (any) settingsSyncChanges.value++;
+  }
+}
+
+/// The state of the settings sync, for the settings screen.
+class SettingsSyncStatus {
+  final bool running;
+
+  /// The last run's result; null before the first run and after a failure.
+  final SettingsSyncOutcome? outcome;
+
+  /// When this device and the server last matched.
+  final DateTime? lastOk;
+
+  /// Why the last run failed, or null.
+  final String? error;
+
+  const SettingsSyncStatus(
+      {this.running = false, this.outcome, this.lastOk, this.error});
+
+  SettingsSyncStatus copyWith({bool? running}) => SettingsSyncStatus(
+      running: running ?? this.running,
+      outcome: outcome,
+      lastOk: lastOk,
+      error: error);
+}
+
+/// The settings file on the account's SSP, and the chain's list of the
+/// account's devices.
+class _SspSettingsPort implements SettingsSyncPort {
+  final String account;
+  final Map<String, String> _urls = {};
+  _SspSettingsPort(this.account);
+
+  @override
+  Future<String?> currentFileId() async {
+    final res = await PublicOSSsp.listPedia(kind: 'settings');
+    if (!res.success || res.data == null) {
+      throw Exception(res.error?['message'] ?? 'could not reach the server');
+    }
+    if (res.data!.files.isEmpty) return null;
+    final f = res.data!.files.first;
+    _urls[f.id] = f.url;
+    return f.id;
+  }
+
+  @override
+  Future<Uint8List> download(String id) {
+    final url = _urls[id];
+    if (url == null) throw Exception('settings file $id was not listed');
+    return PublicOSSsp.fetchPediaBytesOrThrow(url,
+        bodyTimeout: const Duration(minutes: 2));
+  }
+
+  @override
+  Future<String> upload(Uint8List file, String? replaces) async {
+    final res = await PublicOSSsp.uploadPedia(
+      file,
+      'settings.bin',
+      mimeType: 'application/octet-stream',
+      data: {
+        'kind': 'settings',
+        if (replaces != null) 'replaces': replaces,
+      },
+    );
+    if (res.success && res.data != null) return res.data!.id;
+    if (res.error?['code'] == 'SETTINGS_STALE') {
+      throw SettingsStaleException((res.error?['current'] ?? '').toString());
+    }
+    throw Exception(res.error?['message'] ?? 'upload failed');
+  }
+
+  @override
+  Future<Set<String>?> validSessions() async {
+    try {
+      final sessions = await PublicOSBsp.accountMemoryContract
+          .getAccountSessions((accountAddress: EthereumAddress.fromHex(account)))
+          .timeout(const Duration(seconds: 8));
+      if (sessions.isEmpty) return null;
+      return {for (final s in sessions) s.eip55With0x.toLowerCase()};
+    } catch (_) {
+      return null; // the chain could not be read: leave the keys as they are
     }
   }
 }

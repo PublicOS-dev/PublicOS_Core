@@ -12,7 +12,7 @@
 /// each of which meant "citizens only" except the last, which meant "paid-up
 /// domain". Two different rungs of one ladder wearing unrelated names.
 ///
-/// Server source: `internal/models/tiers.go`.
+/// Server canon: `internal/models/tiers.go`.
 class GateTier {
   /// No envelope required. Plain RSS works, and a ban cannot bite someone who
   /// never signs.

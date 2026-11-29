@@ -1,4 +1,5 @@
 import 'dart:io';
+import 'dart:math';
 import 'package:drift/drift.dart';
 import 'package:drift/native.dart';
 import 'package:drift_flutter/drift_flutter.dart';
@@ -186,6 +187,55 @@ class FeedLists extends Table {
   // sheet layer (see add_to_lists_sheet), no DB constraint.
   BoolColumn get isSingle =>
       boolean().withDefault(const Constant(false))();
+
+  /// The list's id across devices (v37): 32 hex, made once when the list is
+  /// created and never reused. [id] is a local row number and differs on
+  /// every device; the settings sync names a list by this. Nullable only for
+  /// the column's own migration: [AppDatabase.insertList] always fills it.
+  TextColumn get syncId => text().nullable()();
+}
+
+/// A bookmark list (v37): a named place the user saves posts to, managed like
+/// a [FeedLists] reading list (name, emoji). Scoped by [sessionAddress] like
+/// every per-user table. [syncId] is the list's id across devices (see
+/// [FeedLists.syncId]). Every session gets one default list on first use
+/// ([AppDatabase.ensureDefaultBookmarkList]).
+class BookmarkLists extends Table {
+  IntColumn get id => integer().autoIncrement()();
+  TextColumn get syncId => text()();
+  TextColumn get name => text()();
+  TextColumn get icon => text().nullable()();
+  TextColumn get sessionAddress => text()();
+  IntColumn get createdAt => integer()();
+  IntColumn get updatedAt => integer()();
+}
+
+/// Which bookmark is in which bookmark list (v37). A bookmark
+/// ([BookmarkedPosts], one row per saved post) can be in several lists; it is
+/// deleted when it leaves its last one. No FK clause: the deletes are explicit,
+/// in [AppDatabase.deleteBookmarkList] and
+/// [AppDatabase.removeBookmarkFromList] (see [AppDatabase.deleteList] for why
+/// this codebase does not lean on cascades).
+class BookmarkListItems extends Table {
+  IntColumn get listId => integer()();
+  IntColumn get bookmarkId => integer()();
+  IntColumn get addedAt => integer()();
+
+  @override
+  Set<Column> get primaryKey => {listId, bookmarkId};
+}
+
+/// What a session remembers between two runs of the settings sync (v37): one
+/// row per session, [state] is JSON written by `SettingsSyncRun` (the file it
+/// holds, the hashes of the items it shares with the server, its change
+/// counter, the upload it is waiting to hear about). It lives in the database
+/// so it is written in the same transaction as the rows a sync changes.
+class SettingsSyncStates extends Table {
+  TextColumn get sessionAddress => text()();
+  TextColumn get state => text()();
+
+  @override
+  Set<Column> get primaryKey => {sessionAddress};
 }
 
 /// List feeds junction table - links feeds to lists
@@ -543,11 +593,11 @@ class MutedChannels extends Table {
 /// [postJson] (the full `Post.toJson()` blob, read back via the lossless
 /// `Post.fromJson`) is the record; the other columns exist only for the
 /// identity key, the `WHERE`/`ORDER BY`, and [title] as the key fallback for
-/// uid-less external posts. Deliberately NO content columns: storing every
-/// post twice (typed columns + the blob) gives two sources
-/// of truth that drift — the render reads the blob while the key reads the
-/// columns, which corrupts bookmark identity (the columns were dropped in
-/// v27).
+/// uid-less external posts. Deliberately NO content columns: the table once
+/// stored every post twice (12 typed columns + the blob) and the two sources
+/// of truth drifted — the render read the blob while the key read the
+/// columns, which is how the bookmark-identity corruption happened
+/// (v27).
 class BookmarkedPosts extends Table {
   IntColumn get id => integer().autoIncrement()();
   TextColumn get postUid => text()();
@@ -767,6 +817,9 @@ CREATE TABLE IF NOT EXISTS used_nft_avatars (
   AttachmentCache,
   BookmarkedApps,
   BookmarkedPosts,
+  BookmarkLists,
+  BookmarkListItems,
+  SettingsSyncStates,
   ActivityEvents,
   SavedStickers,
   ConnectedSites,
@@ -781,7 +834,14 @@ class AppDatabase extends _$AppDatabase {
   AppDatabase([QueryExecutor? executor]) : super(executor ?? _openConnection());
 
   @override
-  int get schemaVersion => 36;
+  int get schemaVersion => 38;
+
+  /// A new id for a list across devices: 16 random bytes as 32 hex.
+  static String newSyncId() {
+    final r = Random.secure();
+    return List.generate(
+        16, (_) => r.nextInt(256).toRadixString(16).padLeft(2, '0')).join();
+  }
 
   /// Does [table] carry [column] right now? The ladder asks this before a
   /// step that would add or read a column, because `m.createTable` builds a
@@ -1268,10 +1328,12 @@ class AppDatabase extends _$AppDatabase {
             }
 
             if (from < 29) {
-              // Scope homologation (the rule: NOTHING is keyed by
+              // Scope homologation (NOTHING is keyed by
               // the account address — every per-user table keys on the CLIENT
-              // address, the signing key). The apps had written bookmarked_posts
-              // and connected_sites rows scoped by the ACCOUNT address.
+              // address, the signing key).
+              // The apps had written bookmarked_posts
+              // and connected_sites rows scoped by the ACCOUNT address — the
+              // last two hold-outs after the feed-list re-key.
               // Wrongly-scoped rows are invisible to correctly-scoped reads
               // (a write-back against them is a
               // silent 0-row UPDATE), and both tables hold cheap data:
@@ -1446,9 +1508,8 @@ class AppDatabase extends _$AppDatabase {
               // Starred contacts. `contacts.bookmarked` has
               // existed since v19 and nothing ever set it. From this version
               // the chain-notification sweep watches starred contacts only,
-              // so every contact a device already holds starts starred (the
-              // user: "on first boot for this update, all users contacts get
-              // starred"): nobody loses a notification by upgrading, and they
+              // so every contact a device already holds starts starred:
+              // nobody loses a notification by upgrading, and they
               // un-star from there. Guarded like v34: the ladder test's files
               // may have no contacts table, or one older than v19.
               final hasContacts = (await m.database
@@ -1460,6 +1521,53 @@ class AppDatabase extends _$AppDatabase {
                 await customStatement('UPDATE contacts SET bookmarked = 1');
                 debugPrint('AppDatabase: v36 — every stored contact starred');
               }
+            }
+
+            if (from < 37) {
+              // Bookmark lists + the list id across devices.
+              // Two new tables, nothing carried over: a session's default
+              // list is made on first use, and bookmarks already stored join
+              // it there (`ensureDefaultBookmarkList`), so no row is touched
+              // here. `feed_lists.sync_id` is one guarded addColumn (the
+              // ladder test's files may have no feed_lists; a file that
+              // created it in this same run already has the column), and
+              // every existing list gets its id in one statement.
+              final tables = (await m.database
+                      .customSelect(
+                          "SELECT name FROM sqlite_master WHERE type = 'table'")
+                      .get())
+                  .map((r) => r.read<String>('name'))
+                  .toSet();
+              if (!tables.contains('bookmark_lists')) {
+                await m.createTable(bookmarkLists);
+              }
+              if (!tables.contains('bookmark_list_items')) {
+                await m.createTable(bookmarkListItems);
+              }
+              if (!tables.contains('settings_sync_states')) {
+                await m.createTable(settingsSyncStates);
+              }
+              if (tables.contains('feed_lists')) {
+                if (!await _hasColumn(m, 'feed_lists', 'sync_id')) {
+                  await m.addColumn(feedLists, feedLists.syncId);
+                }
+                await customStatement(
+                    'UPDATE feed_lists SET sync_id = lower(hex(randomblob(16))) '
+                    'WHERE sync_id IS NULL');
+              }
+              debugPrint('AppDatabase: v37 — bookmark lists, list sync ids');
+            }
+            if (from < 38) {
+              // The settings sync's memory, one row per session.
+              // Its own step because a device that ran v37 before this table
+              // was added to it would never get it. Nothing carried over.
+              final has = (await m.database
+                      .customSelect(
+                          "SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'settings_sync_states'")
+                      .get())
+                  .isNotEmpty;
+              if (!has) await m.createTable(settingsSyncStates);
+              debugPrint('AppDatabase: v38 — settings sync memory');
             }
           });
         },
@@ -1958,7 +2066,11 @@ class AppDatabase extends _$AppDatabase {
 
   /// Insert a new feed list
   Future<int> insertList(FeedListsCompanion list) async {
-    return into(feedLists).insert(list);
+    // Every list gets its id across devices here, whoever the caller is.
+    final withId = list.syncId.present && list.syncId.value != null
+        ? list
+        : list.copyWith(syncId: Value(newSyncId()));
+    return into(feedLists).insert(withId);
   }
 
   /// Update a feed list
@@ -3083,8 +3195,8 @@ class AppDatabase extends _$AppDatabase {
       // block timestamp, immutable once set. Most saveContact callers don't
       // carry it (fetchContact, group stubs, NFT-verdict re-saves), so an
       // unguarded Value(null) would wipe the cached value every time the
-      // contact is touched — exactly the "Joined …" flicker the user saw
-      // on second visit. Only the browser's `_withCreatedAt` enrichment
+      // contact is touched — exactly the "Joined …" flicker seen on a
+      // second visit. Only the browser's `_withCreatedAt` enrichment
       // carries a non-null value, and that's the only path that should
       // write the column.
       createdAt: values['createdAt'] == null
@@ -3166,16 +3278,230 @@ class AppDatabase extends _$AppDatabase {
   }
 
   /// Delete a bookmarked post
+  /// (out of every bookmark list it is in, v37)
   Future<int> deleteBookmarkedPost(
       String postUid, String? feedUrl, String sessionAddr) async {
-    return (delete(bookmarkedPosts)
+    return transaction(() async {
+      final row = await getBookmarkedPost(postUid, feedUrl, sessionAddr);
+      if (row == null) return 0;
+      await (delete(bookmarkListItems)
+            ..where((i) => i.bookmarkId.equals(row.id)))
+          .go();
+      return (delete(bookmarkedPosts)..where((b) => b.id.equals(row.id))).go();
+    });
+  }
+
+  // ===========================================================================
+  // BOOKMARK LISTS QUERIES (v37)
+  // ===========================================================================
+
+  /// The settings sync's saved state for a session (JSON), or null.
+  Future<String?> getSettingsSyncState(String sessionAddr) async {
+    final row = await (select(settingsSyncStates)
+          ..where((s) => s.sessionAddress.equals(sessionAddr)))
+        .getSingleOrNull();
+    return row?.state;
+  }
+
+  Future<void> putSettingsSyncState(String sessionAddr, String state) async {
+    await into(settingsSyncStates).insertOnConflictUpdate(
+        SettingsSyncStatesCompanion.insert(
+            sessionAddress: sessionAddr, state: state));
+  }
+
+  /// The session's bookmark lists, oldest first (the default list is the
+  /// oldest).
+  Future<List<BookmarkList>> getBookmarkLists(String sessionAddr) async {
+    return (select(bookmarkLists)
+          ..where((l) => l.sessionAddress.equals(sessionAddr))
+          ..orderBy([(l) => OrderingTerm.asc(l.id)]))
+        .get();
+  }
+
+  /// Create a bookmark list. [syncId] is given only when the list comes from
+  /// another device; a list made here gets a new one.
+  Future<BookmarkList> insertBookmarkList({
+    required String sessionAddr,
+    required String name,
+    String? icon,
+    String? syncId,
+  }) async {
+    final now = DateTime.now().millisecondsSinceEpoch;
+    return into(bookmarkLists).insertReturning(BookmarkListsCompanion.insert(
+      syncId: syncId ?? newSyncId(),
+      name: name,
+      icon: Value(icon),
+      sessionAddress: sessionAddr,
+      createdAt: now,
+      updatedAt: now,
+    ));
+  }
+
+  /// Rename a bookmark list and/or change its emoji. A null argument keeps the
+  /// stored value.
+  Future<int> updateBookmarkList(int id, {String? name, String? icon}) async {
+    return (update(bookmarkLists)..where((l) => l.id.equals(id)))
+        .write(BookmarkListsCompanion(
+      name: name != null ? Value(name) : const Value.absent(),
+      icon: icon != null ? Value(icon) : const Value.absent(),
+      updatedAt: Value(DateTime.now().millisecondsSinceEpoch),
+    ));
+  }
+
+  /// Delete a bookmark list. A bookmark that was only in this list is deleted
+  /// with it; one that is also in another list stays. One transaction.
+  Future<int> deleteBookmarkList(int id) async {
+    return transaction(() async {
+      final items = await (select(bookmarkListItems)
+            ..where((i) => i.listId.equals(id)))
+          .get();
+      await (delete(bookmarkListItems)..where((i) => i.listId.equals(id))).go();
+      for (final item in items) {
+        await _deleteBookmarkIfInNoList(item.bookmarkId);
+      }
+      return (delete(bookmarkLists)..where((l) => l.id.equals(id))).go();
+    });
+  }
+
+  Future<void> _deleteBookmarkIfInNoList(int bookmarkId) async {
+    final left = await (select(bookmarkListItems)
+          ..where((i) => i.bookmarkId.equals(bookmarkId))
+          ..limit(1))
+        .get();
+    if (left.isEmpty) {
+      await (delete(bookmarkedPosts)..where((b) => b.id.equals(bookmarkId)))
+          .go();
+    }
+  }
+
+  /// The session's default bookmark list: its oldest. Made on first use with
+  /// [name] and [icon]. Bookmarks of the session that are in no list (saved
+  /// before v37, or by a caller that does not know lists) join it, so nothing
+  /// stored before bookmark lists existed is lost or hidden.
+  Future<BookmarkList> ensureDefaultBookmarkList(
+    String sessionAddr, {
+    required String name,
+    String? icon,
+  }) async {
+    return transaction(() async {
+      final lists = await getBookmarkLists(sessionAddr);
+      final list = lists.isNotEmpty
+          ? lists.first
+          : await insertBookmarkList(
+              sessionAddr: sessionAddr, name: name, icon: icon);
+      await customStatement(
+        'INSERT OR IGNORE INTO bookmark_list_items (list_id, bookmark_id, added_at) '
+        'SELECT ?, b.id, b.bookmarked_at FROM bookmarked_posts b '
+        'WHERE b.session_address = ? AND NOT EXISTS '
+        '(SELECT 1 FROM bookmark_list_items i WHERE i.bookmark_id = b.id)',
+        [list.id, sessionAddr],
+      );
+      return list;
+    });
+  }
+
+  /// The stored bookmark for a post, or null.
+  Future<BookmarkedPost?> getBookmarkedPost(
+      String postUid, String? feedUrl, String sessionAddr) async {
+    return (select(bookmarkedPosts)
           ..where((b) =>
               b.postUid.equals(postUid) &
               (feedUrl != null
                   ? b.feedUrl.equals(feedUrl)
                   : b.feedUrl.isNull()) &
-              b.sessionAddress.equals(sessionAddr)))
-        .go();
+              b.sessionAddress.equals(sessionAddr))
+          ..limit(1))
+        .getSingleOrNull();
+  }
+
+  /// Put a bookmark in a list (no-op when it is already there).
+  Future<void> addBookmarkToList(int bookmarkId, int listId) async {
+    await into(bookmarkListItems).insert(
+      BookmarkListItemsCompanion.insert(
+        listId: listId,
+        bookmarkId: bookmarkId,
+        addedAt: DateTime.now().millisecondsSinceEpoch,
+      ),
+      mode: InsertMode.insertOrIgnore,
+    );
+  }
+
+  /// Take a bookmark out of a list. When that was its last list the bookmark
+  /// itself is deleted. Returns true when the bookmark is gone.
+  Future<bool> removeBookmarkFromList(int bookmarkId, int listId) async {
+    return transaction(() async {
+      await (delete(bookmarkListItems)
+            ..where((i) =>
+                i.listId.equals(listId) & i.bookmarkId.equals(bookmarkId)))
+          .go();
+      await _deleteBookmarkIfInNoList(bookmarkId);
+      final still = await (select(bookmarkedPosts)
+            ..where((b) => b.id.equals(bookmarkId)))
+          .getSingleOrNull();
+      return still == null;
+    });
+  }
+
+  /// Save a post into exactly [listIds]. The stored copy [post] is written
+  /// only when the post is not bookmarked yet. An empty set removes the
+  /// bookmark. One transaction.
+  Future<void> setBookmarkLists(BookmarkedPostsCompanion post,
+      Set<int> listIds, String sessionAddr) async {
+    final postUid = post.postUid.value;
+    final feedUrl = post.feedUrl.present ? post.feedUrl.value : null;
+    await transaction(() async {
+      if (listIds.isEmpty) {
+        await deleteBookmarkedPost(postUid, feedUrl, sessionAddr);
+        return;
+      }
+      var row = await getBookmarkedPost(postUid, feedUrl, sessionAddr);
+      if (row == null) {
+        await upsertBookmarkedPost(post);
+        row = await getBookmarkedPost(postUid, feedUrl, sessionAddr);
+      }
+      final bookmarkId = row!.id;
+      final current = await getListIdsForBookmark(bookmarkId);
+      for (final id in listIds.difference(current)) {
+        await addBookmarkToList(bookmarkId, id);
+      }
+      for (final id in current.difference(listIds)) {
+        await (delete(bookmarkListItems)
+              ..where((i) =>
+                  i.listId.equals(id) & i.bookmarkId.equals(bookmarkId)))
+            .go();
+      }
+    });
+  }
+
+  /// The ids of the lists a bookmark is in.
+  Future<Set<int>> getListIdsForBookmark(int bookmarkId) async {
+    final rows = await (select(bookmarkListItems)
+          ..where((i) => i.bookmarkId.equals(bookmarkId)))
+        .get();
+    return rows.map((r) => r.listId).toSet();
+  }
+
+  /// The bookmarks in one list, newest first.
+  Future<List<BookmarkedPost>> getBookmarkedPostsInList(int listId) async {
+    final query = select(bookmarkedPosts).join([
+      innerJoin(bookmarkListItems,
+          bookmarkListItems.bookmarkId.equalsExp(bookmarkedPosts.id)),
+    ])
+      ..where(bookmarkListItems.listId.equals(listId))
+      ..orderBy([OrderingTerm.desc(bookmarkedPosts.bookmarkedAt)]);
+    return (await query.get()).map((r) => r.readTable(bookmarkedPosts)).toList();
+  }
+
+  /// How many bookmarks each of the session's lists holds: {list id: count}.
+  Future<Map<int, int>> getBookmarkListCounts(String sessionAddr) async {
+    final rows = await customSelect(
+      'SELECT i.list_id AS list_id, COUNT(*) AS n FROM bookmark_list_items i '
+      'JOIN bookmark_lists l ON l.id = i.list_id '
+      'WHERE l.session_address = ? GROUP BY i.list_id',
+      variables: [Variable.withString(sessionAddr)],
+      readsFrom: {bookmarkListItems, bookmarkLists},
+    ).get();
+    return {for (final r in rows) r.read<int>('list_id'): r.read<int>('n')};
   }
 
   /// Write back a bookmark refresh verdict. Success passes the re-encoded
@@ -3264,9 +3590,9 @@ class AppDatabase extends _$AppDatabase {
       {int limit = 200}) async {
     return (select(activityEvents)
           ..where((a) => a.sessionAddress.equals(sessionAddr))
-          // Newest first by TIME, not block: social rows
-          // carry blockNumber 0, so a block sort would sink them to the bottom
-          // and, past `limit`, off the list. Chain rows store
+          // Newest first by TIME, not block: social rows (ssp_social_push)
+          // carry blockNumber 0, so a block sort sank them to the bottom and,
+          // past `limit`, off the list. Chain rows store
           // the block's ms timestamp, so block/log stay as tie-breakers only.
           ..orderBy([
             (a) => OrderingTerm.desc(a.timestamp),

@@ -1,7 +1,6 @@
 // S14 — a failed records read must be distinguishable from an empty profile.
 //
-// Regression guard for the empty-records poisoning bug.
-// `getAllUserRecords` used to swallow EVERY failure — including its own
+// Regression guard for the empty-records poisoning bug. `getAllUserRecords` used to swallow EVERY failure — including its own
 // 10s TimeoutException — and return `[]`. That made "the chain was unreachable"
 // look exactly like "this account has no records", so:
 //

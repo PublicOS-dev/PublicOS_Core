@@ -68,12 +68,12 @@ export 'src/contracts/SafeModuleSetup.g.dart';
 export 'src/contracts/XmtpManager.g.dart' hide AdminAdded, AdminRemoved, InheritanceSet;
 export 'src/contracts/XmtpMemory.g.dart';
 export 'src/contracts/RecoveryModule.g.dart' hide AdminAdded, AdminRemoved, InheritanceSet, VoteCancelled, VoteCast, VoteStarted;
-// Voting: the Governor engine + VoteWeight store sit under the
-// VOTING_MECHANISM slot.
+// The Governor engine + VoteWeight store replace the retired yes-only
+// VotingMechanism under the same VOTING_MECHANISM slot.
 export 'src/contracts/Governor.g.dart' hide AdminAdded, AdminRemoved, InheritanceSet, VoteCancelled, VoteCast, VoteExecuted, VoteStarted, VoteDurationSet;
 export 'src/contracts/VoteWeight.g.dart';
-// AppRegistryManager's admin events collide with XmtpManager's; XmtpManager
-// stays the exposed copy.
+// The Governable swap added AdminSet/AdminRevoked to AppRegistryManager;
+// XmtpManager stays the exposed copy.
 export 'src/contracts/AppRegistryManager.g.dart' hide AdminAdded, AdminRemoved, InheritanceSet;
 export 'src/contracts/AppRegistryMemory.g.dart' hide GetAllAppPointers, AppPointerRemoved, AppPointerSet, AppRegistered, AppRemoved, AppTitleUpdated;
 export 'src/contracts/GenesisManager.g.dart' hide AccountCreated;
@@ -145,6 +145,9 @@ export 'src/utils/comment_signature_verifier.dart';
 export 'src/utils/content_hash.dart';
 export 'src/utils/pedia_crypto.dart';
 export 'src/utils/chat_backup_codec.dart';
+export 'src/utils/settings_file_codec.dart';
+export 'src/utils/settings_sync_run.dart'
+    show SettingsSyncOutcome, SettingsSyncMemory;
 export 'src/utils/social_crypto.dart';
 export 'src/utils/display_name_validator.dart';
 export 'src/utils/consent_uri.dart';

@@ -11,6 +11,7 @@
 /// fresh one it was already holding — so a post's reactions, score, and comment
 /// count froze at whatever the first successful write captured. A reaction would
 /// POST fine, render optimistically, and vanish on reload.
+///
 library;
 
 import 'package:drift/drift.dart' show Value;

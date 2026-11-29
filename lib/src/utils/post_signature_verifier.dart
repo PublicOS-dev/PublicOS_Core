@@ -187,14 +187,13 @@ class PostSignatureVerifier {
       return content._bad('The signed author is not an account address.');
     }
     final String? account;
-    // [SIGCHK] tagged logs for diagnosing slow lookups on a bad connection.
-    final cached = _accountBySigner.containsKey(signer);
+    // final cached = _accountBySigner.containsKey(signer);
     final sw = Stopwatch()..start();
-    debugPrint('[SIGCHK] ask $signer cached=$cached');
+    // debugPrint('[SIGCHK] ask $signer cached=$cached');
     try {
       account = await (_accountBySigner[signer] ??=
           sessionAccountResolver(signer));
-      debugPrint('[SIGCHK] done $signer -> $account in ${sw.elapsedMilliseconds} ms');
+      // debugPrint('[SIGCHK] done $signer -> $account in ${sw.elapsedMilliseconds} ms');
     } catch (e) {
       debugPrint('[SIGCHK] FAIL $signer after ${sw.elapsedMilliseconds} ms: $e');
       _accountBySigner.remove(signer);
@@ -227,8 +226,7 @@ class PostSignatureVerifier {
       Expando<Future<PostVerificationResult>>('postSignatureVerdict');
 
   /// The verdict, computed ONCE per [Post] instance and shared by every
-  /// reader of it: verified at arrival, then passed along already
-  /// checked, so views only display the status. Unsigned posts answer
+  /// reader of it. Unsigned posts answer
   /// at once; signed posts run ecRecover + the content check off the UI
   /// thread through [compute] (pure-Dart secp256k1 is tens of ms per post,
   /// and a feed page is fifty of them), then the chain lookup, cached per

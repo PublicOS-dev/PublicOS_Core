@@ -1,7 +1,7 @@
 import 'package:flutter_test/flutter_test.dart';
 import 'package:publicos_core/publicos_core.dart';
 
-/// Registered-SSP lookup: the client's key for the registry's
+/// The client's key for the registry's
 /// host lookup must equal a canonical apiUrl byte for byte.
 void main() {
   group('canonicalSspUrlOf', () {

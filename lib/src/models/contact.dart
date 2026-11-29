@@ -323,9 +323,9 @@ class Contact {
       r.value.trim().toLowerCase() == 'true');
 
   /// True when a banner slot should paint the background instead: no plain
-  /// banner, no NFT banner, and a background exists (drop
-  /// the banner and every banner surface falls back to the background,
-  /// pinned to the TOP of the image -> paint it with `Alignment.topCenter`).
+  /// banner, no NFT banner, and a background exists: every banner surface
+  /// falls back to the background, pinned to the TOP of the image -> paint it
+  /// with `Alignment.topCenter`.
   bool get bannerIsBackground =>
       ownBannerUrl == null && nftBanner == null && backgroundUrl != null;
 

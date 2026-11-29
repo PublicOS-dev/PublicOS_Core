@@ -416,6 +416,10 @@ extension PublicOSAccounts on PublicOS {
       // know who is signing in. Idempotent and non-fatal.
       await PublicOSFeedLists.migrateListScopeToSession();
 
+      // The settings sync (off unless the user turned it on) starts here,
+      // once per login, and never holds the login up.
+      PublicOSSettings.startSettingsSync();
+
       await PublicOS.secureStorage.write(
         key: 'selected_publicos_AccountAddress',
         value: publicosAccountAddressToLoad.eip55With0x,
@@ -1850,8 +1854,7 @@ extension PublicOSAccounts on PublicOS {
   // the lookup.
   //
   // This MUST stay tail-of-flow: only fire on the contact the user is
-  // actively viewing, never in list flows (one lookup per row is an n+1
-  // trap).
+  // actively viewing, never in list flows (the n+1 trap).
   // ==========================================================================
 
   /// Look up the timestamp at which [account] was created on chain by
@@ -1998,8 +2001,7 @@ extension PublicOSAccounts on PublicOS {
   /// it with no expiry (`_resolveMembership`, "citizenship is durable"). Re-read
   /// our own contact with the membership forced; `fetchContact` saves it and
   /// emits `selfContactUpdates`, so every self icon (explorer app bar, wallet,
-  /// browser header) repaints with or without the ghost badge at once. Without
-  /// this, the self icons keep the old citizen look until the app restarts.
+  /// browser header) repaints with or without the ghost badge at once.
   static Future<void> _refreshSelfMembership() async {
     final me = PublicOS.myPublicosAddress;
     if (me == null) return;

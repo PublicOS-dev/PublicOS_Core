@@ -3,8 +3,7 @@
 //
 // The silent-failure mode: someone edits the type string on one side, sigs
 // verify locally but revert on chain. This test reads the Solidity source
-// directly (cross-repo path — the contracts repo is expected at the path
-// set below) and asserts
+// directly (cross-repo path — the two repos are co-located) and asserts
 // every `bytes32 private constant *_TYPEHASH = keccak256("...")` literal
 // matches its Dart counterpart byte-for-byte.
 //
@@ -32,8 +31,7 @@ const _wdmPath =
 /// we expect to find inside its `keccak256("...")` literal.
 const Map<String, String> _expected = {
   'CREATE_ACCOUNT_TYPEHASH': createAccountConsentTypeString,
-  // add/reseed/full-reset share one typehash.
-  // A key is a session; the consent carries a ttl.
+  // Add/reseed/full-reset collapsed to one. A key is a session; it carries a ttl.
   'SESSION_CONSENT_TYPEHASH': sessionConsentTypeString,
 };
 
@@ -95,8 +93,8 @@ void main() {
     });
 
     test('distinct-purpose typehashes stay distinct', () {
-      // add / reseed / full-reset DELIBERATELY
-      // share one SessionConsent (the submitter's authority is the gate,
+      // Add / reseed / full-reset DELIBERATELY
+      // collapsed to one SessionConsent (the submitter's authority is the gate,
       // not the typehash). What must still differ: CreateAccount (different
       // struct shape) and LinkWallet (different verifying contract) vs the
       // shared SessionConsent — a collision there would be a real bug.

@@ -676,13 +676,125 @@ extension PublicOSWallets on PublicOS {
   /// the wallet's marker. The marker moves only past a window that was read
   /// and stored, so a failed request is retried from the same block next time
   /// (an empty window and a failed one are not the same thing). Never throws.
+  ///
+  /// **No chain request while the notification sync keeps this wallet current**:
+  /// when [feedTransferHistory] brought it to the head less
+  /// than [_historyFedFresh] ago, this returns at once, true if the feed stored
+  /// anything since the last call here.
   static Future<bool> syncTransferHistory(
     EthereumAddress wallet, {
     required int chainId,
   }) {
     final id = '$chainId:${wallet.eip55With0x.toLowerCase()}';
-    return _historySyncs[id] ??= _syncTransferHistory(wallet, chainId)
+    final fedId = _fedId(chainId, wallet);
+    final fedNew = _historyFedNew.remove(fedId);
+    final fedAt = _historyFedAt[fedId];
+    if (fedAt != null &&
+        DateTime.now().difference(fedAt) < _historyFedFresh &&
+        !_historySyncs.containsKey(id)) {
+      return Future.value(fedNew);
+    }
+    final run = _historySyncs[id] ??= _syncTransferHistory(wallet, chainId)
         .whenComplete(() => _historySyncs.remove(id));
+    return fedNew ? run.then((_) => true) : run;
+  }
+
+  // -- Fed by the notification sync ------------------------------
+  //
+  // `PublicOSWalletActivity`'s sweep reads every new transfer of the user's
+  // wallets every 30 s, in two requests for all of them. It hands each window
+  // it read to [feedTransferHistory], which stores the transfers here too and
+  // moves each wallet's marker, so a Wallet visit finds its history current
+  // and asks the chain nothing.
+
+  /// How long after the feed reached the head a wallet counts as current. The
+  /// sweep runs every 30 s; past this the feed has stopped and a visit syncs
+  /// by itself again.
+  static const Duration _historyFedFresh = Duration(seconds: 90);
+
+  /// When the feed last brought a wallet to the head, and the wallets it
+  /// stored rows for since [syncTransferHistory] was last asked. By
+  /// `session:chain:wallet`, in memory: after a restart the first visit syncs.
+  static final Map<String, DateTime> _historyFedAt = {};
+  static final Set<String> _historyFedNew = {};
+
+  static String _fedId(int chainId, EthereumAddress wallet) =>
+      '${PublicOS.sessionBlockchainAddress?.toLowerCase()}:$chainId:'
+      '${wallet.eip55With0x.toLowerCase()}';
+
+  /// May a window `lo..hi`, read by someone else, be added to a wallet whose
+  /// marker (next block to scan) is [marker]? Only when the wallet was filled
+  /// once (marker > 0) and the window starts at or before the marker, so no
+  /// block between them is skipped. A marker past `hi + 1` is already ahead.
+  static bool historyWindowJoins({
+    required int marker,
+    required int lo,
+    required int hi,
+  }) =>
+      marker > 0 && marker >= lo && marker <= hi + 1;
+
+  /// Store [transfers], every OX transfer touching [wallets] in the blocks
+  /// [fromBlock]..[toBlock] (a window the caller read in full), into each
+  /// wallet's stored history, and move its marker past the window.
+  ///
+  /// Only a wallet already filled on this device, and only when the window
+  /// joins its marker ([historyWindowJoins]); any other wallet is left for its
+  /// own [syncTransferHistory]. A wallet whose sync is running is skipped: the
+  /// sync covers the same blocks. [reachesHead] = [toBlock] was the chain's
+  /// head when the window was read. Never throws.
+  static Future<void> feedTransferHistory({
+    required int chainId,
+    required List<EthereumAddress> wallets,
+    required List<TokenTransfer> transfers,
+    required int fromBlock,
+    required int toBlock,
+    required bool reachesHead,
+  }) async {
+    try {
+      if (chainId != PublicOS.CHAIN_ID) return; // PublicOS only, as above
+      final session = PublicOS.sessionBlockchainAddress;
+      final token = PublicOSBsp.publicOSTokenAddress;
+      if (session == null || token == null) return;
+
+      for (final wallet in wallets) {
+        final w = wallet.eip55With0x.toLowerCase();
+        if (_historySyncs.containsKey('$chainId:$w')) continue;
+        final marker = await _readHistoryCursor(chainId, wallet);
+        if (!historyWindowJoins(marker: marker, lo: fromBlock, hi: toBlock)) {
+          continue;
+        }
+        final rows = [
+          for (final t in transfers)
+            if (t.from.eip55With0x.toLowerCase() == w ||
+                t.to.eip55With0x.toLowerCase() == w)
+              WalletTransfersCompanion.insert(
+                sessionAddress: session,
+                chainId: chainId,
+                wallet: w,
+                token: token.eip55With0x.toLowerCase(),
+                fromAddress: t.from.eip55With0x,
+                toAddress: t.to.eip55With0x,
+                amount: t.rawAmount.toString(),
+                blockNumber: t.blockNumber,
+                logIndex: t.logIndex,
+                txHash: t.txHash,
+                timestamp: t.timestamp.millisecondsSinceEpoch,
+              ),
+        ];
+        final fedId = _fedId(chainId, wallet);
+        if (rows.isNotEmpty) {
+          await PublicOS.database.insertWalletTransfers(rows);
+          _historyFedNew.add(fedId);
+        }
+        if (toBlock + 1 > marker) {
+          await _writeHistoryCursor(chainId, wallet, toBlock + 1);
+        }
+        if (reachesHead) _historyFedAt[fedId] = DateTime.now();
+      }
+    } catch (e) {
+      // The markers stay where they were; each wallet's own sync fills in.
+      Log.w(_tag, 'feedTransferHistory skipped: $e');
+    }
   }
 
   static Future<bool> _syncTransferHistory(

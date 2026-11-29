@@ -925,8 +925,8 @@ extension PublicOSAppRegistry on PublicOS {
   // v1 stores the list as ONE settings row (`PublicOSSettings`, key
   // [recentAppsSettingKey]) holding a JSON array, most recent first, deduped
   // by slug, capped at [recentAppsMax]. Chosen over a Drift table so the
-  // feature ships with no schema migration in either app. Each entry keeps
-  // only what a launcher needs to paint offline
+  // feature ships with no schema migration in either app.
+  // Each entry keeps only what a launcher needs to paint offline
   // — slug, title, owner, and the `icon` + `url` pointers — plus `openedAt`.
   //
   // Possible v2: promote to its own table once the list is consumed

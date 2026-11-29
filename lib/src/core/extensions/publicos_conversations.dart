@@ -2008,7 +2008,7 @@ extension PublicOSConversations on PublicOS {
     await prefs.remove('$_notifHistoryPrefPrefix$topic');
     if (PublicOS.notificationsPlugin != null) {
       try {
-        await PublicOS.notificationsPlugin!.cancel(_notificationIdForTopic(topic));
+        await PublicOS.notificationsPlugin!.cancel(id: _notificationIdForTopic(topic));
       } catch (_) {}
     }
   }
@@ -2199,10 +2199,10 @@ extension PublicOSConversations on PublicOS {
 
     try {
       await PublicOS.notificationsPlugin!.show(
-        _notificationIdForTopic(conversationTopic),
-        fallbackTitle,
-        fallbackBody.length > 120 ? '${fallbackBody.substring(0, 120)}...' : fallbackBody,
-        notificationDetails,
+        id: _notificationIdForTopic(conversationTopic),
+        title: fallbackTitle,
+        body: fallbackBody.length > 120 ? '${fallbackBody.substring(0, 120)}...' : fallbackBody,
+        notificationDetails: notificationDetails,
         payload: PublicOS.notificationPayload('message', conversationTopic),
       );
 

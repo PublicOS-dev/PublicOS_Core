@@ -528,7 +528,7 @@ class RssParser {
             isForumChannel: isForumChannel,
           ));
         } catch (e) {
-          // DIAG: which item, and the runtime type of every field
+          // Which item, and the runtime type of every field
           // the item parser casts to String?.
           final types = {
             for (final k in [

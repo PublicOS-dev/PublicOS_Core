@@ -1443,8 +1443,8 @@ class MediaListResponse {
   }
 }
 
-/// A file in the user's PRIVATE media library (`/pedia/`, the second
-/// door). Not a [MediaFile]: the id is the 32-hex
+/// A file in the user's PRIVATE media library (`/pedia/`, the second door).
+/// Not a [MediaFile]: the id is the 32-hex
 /// random string that doubles as the stable `/pedia/<id>` URL segment (there
 /// is no server-side filename — the id IS the address), and the URL it
 /// carries only ever serves per-reader ECIES ciphertext.

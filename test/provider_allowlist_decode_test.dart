@@ -3,7 +3,7 @@ import 'package:publicos_core/publicos_core.dart';
 import 'package:http/http.dart' show Client;
 import 'package:web3dart/web3dart.dart';
 
-/// Provider allowlist: a root Safe transaction that changes a
+/// A root Safe transaction that changes a
 /// BSP / SSP registry allowlist decodes to its method and arguments, so the
 /// voting view can show it in words. Call data built from the binding's ABI.
 void main() {

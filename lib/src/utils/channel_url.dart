@@ -6,7 +6,8 @@
 /// Pure and dependency-free on purpose: the drift migration, the sign-in
 /// extension and `RssParser` all key on it, and the client's
 /// `channelStubFromFeedUrl` derives its stub from the same parse
-/// (one row per channel, whatever URL under it the caller happens to hold).
+/// (one row per channel, whatever URL
+/// under it the caller happens to hold).
 ///
 /// The owner segment is kept **as-is**: this is the spelling that goes on
 /// the wire. To COMPARE two channels, or to key a map, use [channelKeyOf]
@@ -54,8 +55,7 @@ String feedUrlKey(String url) {
   return url.replaceFirst('/api/$owner/', '/api/$lower/');
 }
 
-/// Whether [a] and [b] are the same feed (cut after the channel's name).
-/// Two URLs under a
+/// Whether [a] and [b] are the same feed. Two URLs under a
 /// PublicOS channel match when their [channelKeyOf] is the same: server and
 /// slug exact, the owner's address compared ignoring capitals, and what
 /// follows the slug (`/json`,

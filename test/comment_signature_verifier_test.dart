@@ -9,7 +9,7 @@ import 'package:web3dart/web3dart.dart';
 
 // The binding half of CommentSignatureVerifier: how a signed comment is tied
 // to its post. Each test signs a real comment object with a throwaway key.
-// Written for the gap the model check found: a comment signed
+// A comment signed
 // while the post was unsigned carries no hash, and must not read as broken
 // once the post's author signs the post with an edit.
 

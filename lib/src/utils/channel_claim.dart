@@ -5,7 +5,7 @@ import 'package:publicos_core/src/core/extensions/publicos_ssp.dart';
 import 'package:publicos_core/src/utils/channel_url.dart';
 import 'package:publicos_core/src/utils/post_signature_verifier.dart';
 
-/// What a channel's claim says to a reader.
+/// What a channel's claim says to a reader (2026-11).
 enum ChannelClaimState {
   /// The channel carries no claim: nothing is said about who hosts it.
   none,

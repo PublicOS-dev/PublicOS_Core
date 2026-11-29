@@ -4,7 +4,7 @@
 //   - In-memory SecureStorage mock (intercepts FlutterSecureStorage channel)
 //   - LocalAuthentication mock (returns true)
 //   - PathProvider mock (in-memory tmp dir)
-//   - jmsl account loader (reads the local deploy's key file)
+//   - jmsl account loader
 //   - Friend generator (creates fresh keys, stores in mock secureStorage)
 //   - Test database (in-memory drift)
 //
@@ -213,13 +213,13 @@ class TestFixtures {
 
   /// Default local node URL used by tests when the manager secrets file is
   /// missing or doesn't define one. The local PublicOS chain.
-  static const fallbackLocalRpc = 'http://127.0.0.1:8545'; // a hardhat node (never a shared node, never 4489's public RPC)
+  /// A hardhat node.
+  static const fallbackLocalRpc = 'http://127.0.0.1:8545';
 
   /// Refuses (throws) unless [url] is a local Hardhat node. The chain id can't
   /// tell them apart (hardhat.config pins 4489 for EIP-712), so this asks the
-  /// node what software it is: production runs Nethermind. A forwarded port can
-  /// put a production node behind 127.0.0.1:8545. Tests never write to a
-  /// real chain.
+  /// node what software it is: production runs Nethermind.
+  /// Tests never write to a real chain.
   static Future<void> assertLocalTestChain([String? url]) async {
     final target = url ?? PublicOS.rpcOverrideUrl ?? fallbackLocalRpc;
     String version;

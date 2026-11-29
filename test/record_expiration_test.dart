@@ -1,11 +1,8 @@
 // Record expiration on chain: Unix SECONDS, 0 = never.
 //
-// The contract argument is the single source of truth for a record's
-// expiration; the value blob carries none. The contract compares it with
-// block.timestamp, so the unit is seconds. Records don't expire: the apps write
-// 0. Earlier app builds sent MILLISECONDS, which the chain reads as tens of
-// thousands of years away; those are read as never, so the next save writes 0
-// and they heal.
+// Records don't expire; the apps write 0; the unit is the
+// contract's, seconds. Records already on chain in ms are read as never, so the
+// next save writes 0 and they heal.
 import 'package:flutter_test/flutter_test.dart';
 import 'package:publicos_core/src/models/record_model.dart';
 
@@ -72,7 +69,7 @@ void main() {
     });
 
     test('a legacy MILLISECOND value reads as never, so a re-save writes 0 (heals)', () {
-      final legacy = BigInt.from(1950159338000); // a millisecond value as found on chain
+      final legacy = BigInt.from(1950159338000);
       final r = readFromChain({'key': 'automated_account', 'value': 'true', 'type': 0, 'metadata': {}}, legacy, false);
       expect(r.expiration, Record.never);
       expect(r.chainExpiration, BigInt.zero);

@@ -1,7 +1,8 @@
-// S16 — Sessions (keys): the account's key surface
-// (a key is a SESSION; permanent vs expiring keys).
+// S16 — Sessions (keys): the account's key surface (a key is a SESSION;
+// permanent vs expiring keys).
 //
-// Local hardhat deploy of the current source. Serial: `flutter test test/scenarios --concurrency=1`.
+// Local hardhat deploy of the current source.
+// Serial: `flutter test test/scenarios --concurrency=1`.
 //
 //   1. jmsl adds a PERMANENT second session (own-consent, ttl 0)
 //   2. jmsl adds an EXPIRING session (ttl 1 day) — both show in getMySessions

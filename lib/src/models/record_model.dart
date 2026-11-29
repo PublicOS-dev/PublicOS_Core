@@ -162,19 +162,20 @@ class Record {
       return ProfileSubtype.identity;
     }
     // The page background is part of how the profile LOOKS, like the banner,
-    // not a social link: classed `social`, every
-    // surface would list it as a link tile named after the key.
-    // Re-derived on read (`fromJson`), so records stored with an older
-    // classification are reclassified too.
+    // not a social link. Without this it falls through to `social` and every
+    // surface lists it as a link tile named after the key.
+    // Re-derived on read (`fromJson`), so the
+    // records already on chain are reclassified too.
     if (lowerKey == '_osux_profile_background_url_') {
       return ProfileSubtype.identity;
     }
     if (lowerKey == 'profile.bio') return ProfileSubtype.text;
     if (lowerKey == 'profile.status') return ProfileSubtype.status;
     if (lowerKey.startsWith('card.')) return ProfileSubtype.card;
-    // A social link only when the key is on the FIXED list; anything else
-    // is not displayed. Otherwise any stray profile record (the page
-    // background, a DNS-style TXT record) would render as a link tile.
+    // A social link only when the key is on the FIXED list.
+    // Until then every other key
+    // fell through to `social`, so any stray profile record (the page
+    // background, a DNS-style TXT record) rendered as a link tile.
     if (SocialLinks.isKnown(lowerKey)) return ProfileSubtype.social;
     return ProfileSubtype.unknown;
   }

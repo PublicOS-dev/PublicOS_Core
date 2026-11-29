@@ -24,8 +24,9 @@ import 'package:pointycastle/stream/ctr.dart';
 /// envelope-recovered pubkey) and clients open blobs sealed to their own
 /// keychain EOA. [encrypt] is the reverse, for SSP **notices**:
 /// the app seals a letter to the host's `notice_key` pointer and the host's
-/// operator opens it with go-ethereum `ecies.Decrypt`
-/// (my_rss_server `DecryptNoticeLetter`). Correctness is gated by the
+/// operator opens it with go-ethereum `ecies.Decrypt` (my_rss_server
+/// `DecryptNoticeLetter`).
+/// Correctness is gated by the
 /// committed golden vector (test/fixtures/pedia_vector.json — emitted by the
 /// server's Go test); if the round-trip ever fails, STOP — no shortcut codecs.
 class PediaCrypto {

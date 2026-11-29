@@ -139,8 +139,7 @@ extension PublicOSActivity on PublicOS {
     try {
       final head = await PublicOS.web3Client.getBlockNumber();
       var fromBlock = await _readLastBlock();
-      // The first sweep on a device fills the list and announces nothing
-      // (otherwise a new install replays old notifications into the tray).
+      // The first sweep on a device fills the list and announces nothing.
       // With no cursor, the head of this moment is remembered:
       // every event at or below it is stored already read and is never
       // handed back as fresh, on this pass or on a later one that finishes a
@@ -637,7 +636,7 @@ extension PublicOSActivity on PublicOS {
       iOS: darwinSettings,
       macOS: darwinSettings,
     );
-    await notifications.initialize(initSettings);
+    await notifications.initialize(settings: initSettings);
     PublicOS.notificationsPlugin = notifications;
     PublicOS.notificationsInitialized = true;
 
@@ -675,6 +674,6 @@ extension PublicOSActivity on PublicOS {
       macOS: darwinDetails,
     );
     await PublicOS.notificationsPlugin!
-        .show(id, title, body, details, payload: payload);
+        .show(id: id, title: title, body: body, notificationDetails: details, payload: payload);
   }
 }

@@ -33,6 +33,12 @@
 /// `feed` rides only with an outside post, whose address does not say which
 /// feed holds it. [postShareLink] writes both shapes.
 ///
+/// A `tab` or `app` link may carry parameters for the website it opens:
+/// `/publicosAddress/0xAddr/app/<name>?table=1234` opens the app at its own
+/// address with `?table=1234` added. Every query parameter except the ones
+/// the apps read themselves (`message`, `post`, `feed`) is passed on, once,
+/// on the landing. [linkParamsOf] picks them, [withLinkParams] adds them.
+///
 /// The first path segment is the identifier CLASS, not a purpose. `<type>` is a
 /// closed vocabulary; `<key>` is a record key (`tab`), an inbox label (`chat`)
 /// or an app name (`app`). The two tiers exist so an inbox label can never
@@ -93,6 +99,11 @@ class DeepLink {
   /// (its address already names the channel).
   final String? feed;
 
+  /// The parameters a `tab` or `app` link carries for the website it opens
+  /// (see [linkParamsOf]). Empty on every other link, and on a link that
+  /// opens a post.
+  final Map<String, String> params;
+
   const DeepLink({
     required this.kind,
     required this.identifier,
@@ -101,6 +112,7 @@ class DeepLink {
     this.message,
     this.post,
     this.feed,
+    this.params = const {},
   });
 
   @override
@@ -222,9 +234,43 @@ DeepLink? parse(String url) {
         message: message,
         post: post,
         feed: post == null ? null : feed,
+        params: post == null &&
+                key != null &&
+                (type == DeepLinkTarget.tab || type == DeepLinkTarget.app)
+            ? linkParamsOf(uri.queryParameters)
+            : const {},
       );
   }
   return null;
+}
+
+/// The query names the apps read themselves; they are never passed on to a
+/// website.
+const Set<String> _ownParams = {'message', 'post', 'feed'};
+
+/// The parameters of a link's [query] that go on to the website a `tab` or
+/// `app` link opens: all of them except the apps' own.
+Map<String, String> linkParamsOf(Map<String, String> query) => {
+      for (final e in query.entries)
+        if (e.key.isNotEmpty && !_ownParams.contains(e.key)) e.key: e.value,
+    };
+
+/// [url] with [params] added to its query. A name the website's own address
+/// already carries is left as the owner wrote it. Returns [url] unchanged
+/// when there is nothing to add or it is not an absolute web address.
+String withLinkParams(String url, Map<String, String>? params) {
+  if (params == null || params.isEmpty) return url;
+  final uri = Uri.tryParse(url.trim());
+  if (uri == null || uri.authority.isEmpty) return url;
+  if (uri.scheme != 'https' && uri.scheme != 'http') return url;
+  final merged = <String, List<String>>{...uri.queryParametersAll};
+  var added = false;
+  params.forEach((name, value) {
+    if (merged.containsKey(name)) return;
+    merged[name] = [value];
+    added = true;
+  });
+  return added ? uri.replace(queryParameters: merged).toString() : url;
 }
 
 /// [value] when it is an absolute http(s) URL, else null. A post or feed

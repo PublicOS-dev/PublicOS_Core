@@ -5,7 +5,7 @@ import 'dart:typed_data';
 import 'package:pointycastle/export.dart';
 import 'package:web3dart/web3dart.dart' show EthPrivateKey, keccak256, sign;
 
-/// The device side of social-push privacy (the BLIND gateway):
+/// The device side of social-push privacy:
 ///
 ///  - K_s: a 32-byte AES-256-GCM key the device mints and hands to its home
 ///    inside the signed target PUT; the home seals one blob per device with it;

@@ -227,8 +227,7 @@ extension PublicOSPush on PublicOS {
     } catch (e) {
       // A push for a chat this device has not pulled yet (typical right after a
       // reinstall or on a second device): pull the chat list once, then retry
-      // the decrypt, so the notification shows the real sender and text
-      // (not "You have a new request" on a plain DM).
+      // the decrypt, so the notification shows the real sender and text.
       if (e.toString().contains('CONVERSATION_NOT_FOUND')) {
         try {
           await client
@@ -444,7 +443,7 @@ extension PublicOSPush on PublicOS {
   // server, as a second, BLIND process: it sees a handle, a throwaway key and
   // ciphertext, never an account. The verbs below are the home half (signed
   // by the session key, through PublicOSSsp) and the gateway half (signed by
-  // the device's throwaway key R, never the session).
+  // the device's throwaway key R, never the session). No new extension.
   // ==========================================================================
 
   /// The official gateway: the social process of our push server. Fork-per-app

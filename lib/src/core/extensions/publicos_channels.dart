@@ -758,8 +758,7 @@ extension PublicOSChannels on PublicOS {
 
   /// Fetch ONE comment by its anchor URL (`<post url>#comment-<uid>`), the
   /// `item_url` a social notification carries for a comment, a reply or a
-  /// comment reaction. `GET …/posts/:uid/comments/:commentUid`:
-  /// the popup's preview is
+  /// comment reaction. `GET …/posts/:uid/comments/:commentUid`: the popup's preview is
   /// read from where the comment is published, never from the sender. Signs
   /// with `read_feed` when the reader signs that channel, like [getPost].
   static Future<FeedServerApiResponse<Comment>> getCommentByUrl(
@@ -1486,8 +1485,8 @@ extension PublicOSChannels on PublicOS {
   /// Whether the reader may react to this post. Independent of [canComment]:
   /// the server's [Post.canReactAnswer] decides when present, else the post's
   /// reaction setting. Gates on the post's OWN [Post.reactionsUrl] — never on
-  /// [Post.commentsUrl]; gating reactions on the comments URL would couple
-  /// the two, and one lost field would kill both features.
+  /// [Post.commentsUrl]; gating reactions on the comments URL was the
+  /// coupling that let one lost field kill both features.
   static bool canReact(Post post) {
     if (post.uid.isEmpty || post.reactionsUrl == null) return false;
     return post.canReactAnswer ?? post.reactionPolicy != 'closed';

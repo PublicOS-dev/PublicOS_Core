@@ -3507,9 +3507,14 @@ class $FeedListsTable extends FeedLists
       defaultConstraints:
           GeneratedColumn.constraintIsAlways('CHECK ("is_single" IN (0, 1))'),
       defaultValue: const Constant(false));
+  static const VerificationMeta _syncIdMeta = const VerificationMeta('syncId');
+  @override
+  late final GeneratedColumn<String> syncId = GeneratedColumn<String>(
+      'sync_id', aliasedName, true,
+      type: DriftSqlType.string, requiredDuringInsert: false);
   @override
   List<GeneratedColumn> get $columns =>
-      [id, name, icon, sessionAddress, createdAt, updatedAt, isSingle];
+      [id, name, icon, sessionAddress, createdAt, updatedAt, isSingle, syncId];
   @override
   String get aliasedName => _alias ?? actualTableName;
   @override
@@ -3557,6 +3562,10 @@ class $FeedListsTable extends FeedLists
       context.handle(_isSingleMeta,
           isSingle.isAcceptableOrUnknown(data['is_single']!, _isSingleMeta));
     }
+    if (data.containsKey('sync_id')) {
+      context.handle(_syncIdMeta,
+          syncId.isAcceptableOrUnknown(data['sync_id']!, _syncIdMeta));
+    }
     return context;
   }
 
@@ -3580,6 +3589,8 @@ class $FeedListsTable extends FeedLists
           .read(DriftSqlType.int, data['${effectivePrefix}updated_at'])!,
       isSingle: attachedDatabase.typeMapping
           .read(DriftSqlType.bool, data['${effectivePrefix}is_single'])!,
+      syncId: attachedDatabase.typeMapping
+          .read(DriftSqlType.string, data['${effectivePrefix}sync_id']),
     );
   }
 
@@ -3597,6 +3608,12 @@ class FeedListData extends DataClass implements Insertable<FeedListData> {
   final int createdAt;
   final int updatedAt;
   final bool isSingle;
+
+  /// The list's id across devices (v37): 32 hex, made once when the list is
+  /// created and never reused. [id] is a local row number and differs on
+  /// every device; the settings sync names a list by this. Nullable only for
+  /// the column's own migration: [AppDatabase.insertList] always fills it.
+  final String? syncId;
   const FeedListData(
       {required this.id,
       required this.name,
@@ -3604,7 +3621,8 @@ class FeedListData extends DataClass implements Insertable<FeedListData> {
       required this.sessionAddress,
       required this.createdAt,
       required this.updatedAt,
-      required this.isSingle});
+      required this.isSingle,
+      this.syncId});
   @override
   Map<String, Expression> toColumns(bool nullToAbsent) {
     final map = <String, Expression>{};
@@ -3617,6 +3635,9 @@ class FeedListData extends DataClass implements Insertable<FeedListData> {
     map['created_at'] = Variable<int>(createdAt);
     map['updated_at'] = Variable<int>(updatedAt);
     map['is_single'] = Variable<bool>(isSingle);
+    if (!nullToAbsent || syncId != null) {
+      map['sync_id'] = Variable<String>(syncId);
+    }
     return map;
   }
 
@@ -3629,6 +3650,8 @@ class FeedListData extends DataClass implements Insertable<FeedListData> {
       createdAt: Value(createdAt),
       updatedAt: Value(updatedAt),
       isSingle: Value(isSingle),
+      syncId:
+          syncId == null && nullToAbsent ? const Value.absent() : Value(syncId),
     );
   }
 
@@ -3643,6 +3666,7 @@ class FeedListData extends DataClass implements Insertable<FeedListData> {
       createdAt: serializer.fromJson<int>(json['createdAt']),
       updatedAt: serializer.fromJson<int>(json['updatedAt']),
       isSingle: serializer.fromJson<bool>(json['isSingle']),
+      syncId: serializer.fromJson<String?>(json['syncId']),
     );
   }
   @override
@@ -3656,6 +3680,7 @@ class FeedListData extends DataClass implements Insertable<FeedListData> {
       'createdAt': serializer.toJson<int>(createdAt),
       'updatedAt': serializer.toJson<int>(updatedAt),
       'isSingle': serializer.toJson<bool>(isSingle),
+      'syncId': serializer.toJson<String?>(syncId),
     };
   }
 
@@ -3666,7 +3691,8 @@ class FeedListData extends DataClass implements Insertable<FeedListData> {
           String? sessionAddress,
           int? createdAt,
           int? updatedAt,
-          bool? isSingle}) =>
+          bool? isSingle,
+          Value<String?> syncId = const Value.absent()}) =>
       FeedListData(
         id: id ?? this.id,
         name: name ?? this.name,
@@ -3675,6 +3701,7 @@ class FeedListData extends DataClass implements Insertable<FeedListData> {
         createdAt: createdAt ?? this.createdAt,
         updatedAt: updatedAt ?? this.updatedAt,
         isSingle: isSingle ?? this.isSingle,
+        syncId: syncId.present ? syncId.value : this.syncId,
       );
   FeedListData copyWithCompanion(FeedListsCompanion data) {
     return FeedListData(
@@ -3687,6 +3714,7 @@ class FeedListData extends DataClass implements Insertable<FeedListData> {
       createdAt: data.createdAt.present ? data.createdAt.value : this.createdAt,
       updatedAt: data.updatedAt.present ? data.updatedAt.value : this.updatedAt,
       isSingle: data.isSingle.present ? data.isSingle.value : this.isSingle,
+      syncId: data.syncId.present ? data.syncId.value : this.syncId,
     );
   }
 
@@ -3699,14 +3727,15 @@ class FeedListData extends DataClass implements Insertable<FeedListData> {
           ..write('sessionAddress: $sessionAddress, ')
           ..write('createdAt: $createdAt, ')
           ..write('updatedAt: $updatedAt, ')
-          ..write('isSingle: $isSingle')
+          ..write('isSingle: $isSingle, ')
+          ..write('syncId: $syncId')
           ..write(')'))
         .toString();
   }
 
   @override
   int get hashCode => Object.hash(
-      id, name, icon, sessionAddress, createdAt, updatedAt, isSingle);
+      id, name, icon, sessionAddress, createdAt, updatedAt, isSingle, syncId);
   @override
   bool operator ==(Object other) =>
       identical(this, other) ||
@@ -3717,7 +3746,8 @@ class FeedListData extends DataClass implements Insertable<FeedListData> {
           other.sessionAddress == this.sessionAddress &&
           other.createdAt == this.createdAt &&
           other.updatedAt == this.updatedAt &&
-          other.isSingle == this.isSingle);
+          other.isSingle == this.isSingle &&
+          other.syncId == this.syncId);
 }
 
 class FeedListsCompanion extends UpdateCompanion<FeedListData> {
@@ -3728,6 +3758,7 @@ class FeedListsCompanion extends UpdateCompanion<FeedListData> {
   final Value<int> createdAt;
   final Value<int> updatedAt;
   final Value<bool> isSingle;
+  final Value<String?> syncId;
   const FeedListsCompanion({
     this.id = const Value.absent(),
     this.name = const Value.absent(),
@@ -3736,6 +3767,7 @@ class FeedListsCompanion extends UpdateCompanion<FeedListData> {
     this.createdAt = const Value.absent(),
     this.updatedAt = const Value.absent(),
     this.isSingle = const Value.absent(),
+    this.syncId = const Value.absent(),
   });
   FeedListsCompanion.insert({
     this.id = const Value.absent(),
@@ -3745,6 +3777,7 @@ class FeedListsCompanion extends UpdateCompanion<FeedListData> {
     required int createdAt,
     required int updatedAt,
     this.isSingle = const Value.absent(),
+    this.syncId = const Value.absent(),
   })  : name = Value(name),
         sessionAddress = Value(sessionAddress),
         createdAt = Value(createdAt),
@@ -3757,6 +3790,7 @@ class FeedListsCompanion extends UpdateCompanion<FeedListData> {
     Expression<int>? createdAt,
     Expression<int>? updatedAt,
     Expression<bool>? isSingle,
+    Expression<String>? syncId,
   }) {
     return RawValuesInsertable({
       if (id != null) 'id': id,
@@ -3766,6 +3800,7 @@ class FeedListsCompanion extends UpdateCompanion<FeedListData> {
       if (createdAt != null) 'created_at': createdAt,
       if (updatedAt != null) 'updated_at': updatedAt,
       if (isSingle != null) 'is_single': isSingle,
+      if (syncId != null) 'sync_id': syncId,
     });
   }
 
@@ -3776,7 +3811,8 @@ class FeedListsCompanion extends UpdateCompanion<FeedListData> {
       Value<String>? sessionAddress,
       Value<int>? createdAt,
       Value<int>? updatedAt,
-      Value<bool>? isSingle}) {
+      Value<bool>? isSingle,
+      Value<String?>? syncId}) {
     return FeedListsCompanion(
       id: id ?? this.id,
       name: name ?? this.name,
@@ -3785,6 +3821,7 @@ class FeedListsCompanion extends UpdateCompanion<FeedListData> {
       createdAt: createdAt ?? this.createdAt,
       updatedAt: updatedAt ?? this.updatedAt,
       isSingle: isSingle ?? this.isSingle,
+      syncId: syncId ?? this.syncId,
     );
   }
 
@@ -3812,6 +3849,9 @@ class FeedListsCompanion extends UpdateCompanion<FeedListData> {
     if (isSingle.present) {
       map['is_single'] = Variable<bool>(isSingle.value);
     }
+    if (syncId.present) {
+      map['sync_id'] = Variable<String>(syncId.value);
+    }
     return map;
   }
 
@@ -3824,7 +3864,8 @@ class FeedListsCompanion extends UpdateCompanion<FeedListData> {
           ..write('sessionAddress: $sessionAddress, ')
           ..write('createdAt: $createdAt, ')
           ..write('updatedAt: $updatedAt, ')
-          ..write('isSingle: $isSingle')
+          ..write('isSingle: $isSingle, ')
+          ..write('syncId: $syncId')
           ..write(')'))
         .toString();
   }
@@ -6635,6 +6676,813 @@ class BookmarkedPostsCompanion extends UpdateCompanion<BookmarkedPost> {
           ..write('updatedAt: $updatedAt, ')
           ..write('unavailable: $unavailable, ')
           ..write('etag: $etag')
+          ..write(')'))
+        .toString();
+  }
+}
+
+class $BookmarkListsTable extends BookmarkLists
+    with TableInfo<$BookmarkListsTable, BookmarkList> {
+  @override
+  final GeneratedDatabase attachedDatabase;
+  final String? _alias;
+  $BookmarkListsTable(this.attachedDatabase, [this._alias]);
+  static const VerificationMeta _idMeta = const VerificationMeta('id');
+  @override
+  late final GeneratedColumn<int> id = GeneratedColumn<int>(
+      'id', aliasedName, false,
+      hasAutoIncrement: true,
+      type: DriftSqlType.int,
+      requiredDuringInsert: false,
+      defaultConstraints:
+          GeneratedColumn.constraintIsAlways('PRIMARY KEY AUTOINCREMENT'));
+  static const VerificationMeta _syncIdMeta = const VerificationMeta('syncId');
+  @override
+  late final GeneratedColumn<String> syncId = GeneratedColumn<String>(
+      'sync_id', aliasedName, false,
+      type: DriftSqlType.string, requiredDuringInsert: true);
+  static const VerificationMeta _nameMeta = const VerificationMeta('name');
+  @override
+  late final GeneratedColumn<String> name = GeneratedColumn<String>(
+      'name', aliasedName, false,
+      type: DriftSqlType.string, requiredDuringInsert: true);
+  static const VerificationMeta _iconMeta = const VerificationMeta('icon');
+  @override
+  late final GeneratedColumn<String> icon = GeneratedColumn<String>(
+      'icon', aliasedName, true,
+      type: DriftSqlType.string, requiredDuringInsert: false);
+  static const VerificationMeta _sessionAddressMeta =
+      const VerificationMeta('sessionAddress');
+  @override
+  late final GeneratedColumn<String> sessionAddress = GeneratedColumn<String>(
+      'session_address', aliasedName, false,
+      type: DriftSqlType.string, requiredDuringInsert: true);
+  static const VerificationMeta _createdAtMeta =
+      const VerificationMeta('createdAt');
+  @override
+  late final GeneratedColumn<int> createdAt = GeneratedColumn<int>(
+      'created_at', aliasedName, false,
+      type: DriftSqlType.int, requiredDuringInsert: true);
+  static const VerificationMeta _updatedAtMeta =
+      const VerificationMeta('updatedAt');
+  @override
+  late final GeneratedColumn<int> updatedAt = GeneratedColumn<int>(
+      'updated_at', aliasedName, false,
+      type: DriftSqlType.int, requiredDuringInsert: true);
+  @override
+  List<GeneratedColumn> get $columns =>
+      [id, syncId, name, icon, sessionAddress, createdAt, updatedAt];
+  @override
+  String get aliasedName => _alias ?? actualTableName;
+  @override
+  String get actualTableName => $name;
+  static const String $name = 'bookmark_lists';
+  @override
+  VerificationContext validateIntegrity(Insertable<BookmarkList> instance,
+      {bool isInserting = false}) {
+    final context = VerificationContext();
+    final data = instance.toColumns(true);
+    if (data.containsKey('id')) {
+      context.handle(_idMeta, id.isAcceptableOrUnknown(data['id']!, _idMeta));
+    }
+    if (data.containsKey('sync_id')) {
+      context.handle(_syncIdMeta,
+          syncId.isAcceptableOrUnknown(data['sync_id']!, _syncIdMeta));
+    } else if (isInserting) {
+      context.missing(_syncIdMeta);
+    }
+    if (data.containsKey('name')) {
+      context.handle(
+          _nameMeta, name.isAcceptableOrUnknown(data['name']!, _nameMeta));
+    } else if (isInserting) {
+      context.missing(_nameMeta);
+    }
+    if (data.containsKey('icon')) {
+      context.handle(
+          _iconMeta, icon.isAcceptableOrUnknown(data['icon']!, _iconMeta));
+    }
+    if (data.containsKey('session_address')) {
+      context.handle(
+          _sessionAddressMeta,
+          sessionAddress.isAcceptableOrUnknown(
+              data['session_address']!, _sessionAddressMeta));
+    } else if (isInserting) {
+      context.missing(_sessionAddressMeta);
+    }
+    if (data.containsKey('created_at')) {
+      context.handle(_createdAtMeta,
+          createdAt.isAcceptableOrUnknown(data['created_at']!, _createdAtMeta));
+    } else if (isInserting) {
+      context.missing(_createdAtMeta);
+    }
+    if (data.containsKey('updated_at')) {
+      context.handle(_updatedAtMeta,
+          updatedAt.isAcceptableOrUnknown(data['updated_at']!, _updatedAtMeta));
+    } else if (isInserting) {
+      context.missing(_updatedAtMeta);
+    }
+    return context;
+  }
+
+  @override
+  Set<GeneratedColumn> get $primaryKey => {id};
+  @override
+  BookmarkList map(Map<String, dynamic> data, {String? tablePrefix}) {
+    final effectivePrefix = tablePrefix != null ? '$tablePrefix.' : '';
+    return BookmarkList(
+      id: attachedDatabase.typeMapping
+          .read(DriftSqlType.int, data['${effectivePrefix}id'])!,
+      syncId: attachedDatabase.typeMapping
+          .read(DriftSqlType.string, data['${effectivePrefix}sync_id'])!,
+      name: attachedDatabase.typeMapping
+          .read(DriftSqlType.string, data['${effectivePrefix}name'])!,
+      icon: attachedDatabase.typeMapping
+          .read(DriftSqlType.string, data['${effectivePrefix}icon']),
+      sessionAddress: attachedDatabase.typeMapping.read(
+          DriftSqlType.string, data['${effectivePrefix}session_address'])!,
+      createdAt: attachedDatabase.typeMapping
+          .read(DriftSqlType.int, data['${effectivePrefix}created_at'])!,
+      updatedAt: attachedDatabase.typeMapping
+          .read(DriftSqlType.int, data['${effectivePrefix}updated_at'])!,
+    );
+  }
+
+  @override
+  $BookmarkListsTable createAlias(String alias) {
+    return $BookmarkListsTable(attachedDatabase, alias);
+  }
+}
+
+class BookmarkList extends DataClass implements Insertable<BookmarkList> {
+  final int id;
+  final String syncId;
+  final String name;
+  final String? icon;
+  final String sessionAddress;
+  final int createdAt;
+  final int updatedAt;
+  const BookmarkList(
+      {required this.id,
+      required this.syncId,
+      required this.name,
+      this.icon,
+      required this.sessionAddress,
+      required this.createdAt,
+      required this.updatedAt});
+  @override
+  Map<String, Expression> toColumns(bool nullToAbsent) {
+    final map = <String, Expression>{};
+    map['id'] = Variable<int>(id);
+    map['sync_id'] = Variable<String>(syncId);
+    map['name'] = Variable<String>(name);
+    if (!nullToAbsent || icon != null) {
+      map['icon'] = Variable<String>(icon);
+    }
+    map['session_address'] = Variable<String>(sessionAddress);
+    map['created_at'] = Variable<int>(createdAt);
+    map['updated_at'] = Variable<int>(updatedAt);
+    return map;
+  }
+
+  BookmarkListsCompanion toCompanion(bool nullToAbsent) {
+    return BookmarkListsCompanion(
+      id: Value(id),
+      syncId: Value(syncId),
+      name: Value(name),
+      icon: icon == null && nullToAbsent ? const Value.absent() : Value(icon),
+      sessionAddress: Value(sessionAddress),
+      createdAt: Value(createdAt),
+      updatedAt: Value(updatedAt),
+    );
+  }
+
+  factory BookmarkList.fromJson(Map<String, dynamic> json,
+      {ValueSerializer? serializer}) {
+    serializer ??= driftRuntimeOptions.defaultSerializer;
+    return BookmarkList(
+      id: serializer.fromJson<int>(json['id']),
+      syncId: serializer.fromJson<String>(json['syncId']),
+      name: serializer.fromJson<String>(json['name']),
+      icon: serializer.fromJson<String?>(json['icon']),
+      sessionAddress: serializer.fromJson<String>(json['sessionAddress']),
+      createdAt: serializer.fromJson<int>(json['createdAt']),
+      updatedAt: serializer.fromJson<int>(json['updatedAt']),
+    );
+  }
+  @override
+  Map<String, dynamic> toJson({ValueSerializer? serializer}) {
+    serializer ??= driftRuntimeOptions.defaultSerializer;
+    return <String, dynamic>{
+      'id': serializer.toJson<int>(id),
+      'syncId': serializer.toJson<String>(syncId),
+      'name': serializer.toJson<String>(name),
+      'icon': serializer.toJson<String?>(icon),
+      'sessionAddress': serializer.toJson<String>(sessionAddress),
+      'createdAt': serializer.toJson<int>(createdAt),
+      'updatedAt': serializer.toJson<int>(updatedAt),
+    };
+  }
+
+  BookmarkList copyWith(
+          {int? id,
+          String? syncId,
+          String? name,
+          Value<String?> icon = const Value.absent(),
+          String? sessionAddress,
+          int? createdAt,
+          int? updatedAt}) =>
+      BookmarkList(
+        id: id ?? this.id,
+        syncId: syncId ?? this.syncId,
+        name: name ?? this.name,
+        icon: icon.present ? icon.value : this.icon,
+        sessionAddress: sessionAddress ?? this.sessionAddress,
+        createdAt: createdAt ?? this.createdAt,
+        updatedAt: updatedAt ?? this.updatedAt,
+      );
+  BookmarkList copyWithCompanion(BookmarkListsCompanion data) {
+    return BookmarkList(
+      id: data.id.present ? data.id.value : this.id,
+      syncId: data.syncId.present ? data.syncId.value : this.syncId,
+      name: data.name.present ? data.name.value : this.name,
+      icon: data.icon.present ? data.icon.value : this.icon,
+      sessionAddress: data.sessionAddress.present
+          ? data.sessionAddress.value
+          : this.sessionAddress,
+      createdAt: data.createdAt.present ? data.createdAt.value : this.createdAt,
+      updatedAt: data.updatedAt.present ? data.updatedAt.value : this.updatedAt,
+    );
+  }
+
+  @override
+  String toString() {
+    return (StringBuffer('BookmarkList(')
+          ..write('id: $id, ')
+          ..write('syncId: $syncId, ')
+          ..write('name: $name, ')
+          ..write('icon: $icon, ')
+          ..write('sessionAddress: $sessionAddress, ')
+          ..write('createdAt: $createdAt, ')
+          ..write('updatedAt: $updatedAt')
+          ..write(')'))
+        .toString();
+  }
+
+  @override
+  int get hashCode =>
+      Object.hash(id, syncId, name, icon, sessionAddress, createdAt, updatedAt);
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      (other is BookmarkList &&
+          other.id == this.id &&
+          other.syncId == this.syncId &&
+          other.name == this.name &&
+          other.icon == this.icon &&
+          other.sessionAddress == this.sessionAddress &&
+          other.createdAt == this.createdAt &&
+          other.updatedAt == this.updatedAt);
+}
+
+class BookmarkListsCompanion extends UpdateCompanion<BookmarkList> {
+  final Value<int> id;
+  final Value<String> syncId;
+  final Value<String> name;
+  final Value<String?> icon;
+  final Value<String> sessionAddress;
+  final Value<int> createdAt;
+  final Value<int> updatedAt;
+  const BookmarkListsCompanion({
+    this.id = const Value.absent(),
+    this.syncId = const Value.absent(),
+    this.name = const Value.absent(),
+    this.icon = const Value.absent(),
+    this.sessionAddress = const Value.absent(),
+    this.createdAt = const Value.absent(),
+    this.updatedAt = const Value.absent(),
+  });
+  BookmarkListsCompanion.insert({
+    this.id = const Value.absent(),
+    required String syncId,
+    required String name,
+    this.icon = const Value.absent(),
+    required String sessionAddress,
+    required int createdAt,
+    required int updatedAt,
+  })  : syncId = Value(syncId),
+        name = Value(name),
+        sessionAddress = Value(sessionAddress),
+        createdAt = Value(createdAt),
+        updatedAt = Value(updatedAt);
+  static Insertable<BookmarkList> custom({
+    Expression<int>? id,
+    Expression<String>? syncId,
+    Expression<String>? name,
+    Expression<String>? icon,
+    Expression<String>? sessionAddress,
+    Expression<int>? createdAt,
+    Expression<int>? updatedAt,
+  }) {
+    return RawValuesInsertable({
+      if (id != null) 'id': id,
+      if (syncId != null) 'sync_id': syncId,
+      if (name != null) 'name': name,
+      if (icon != null) 'icon': icon,
+      if (sessionAddress != null) 'session_address': sessionAddress,
+      if (createdAt != null) 'created_at': createdAt,
+      if (updatedAt != null) 'updated_at': updatedAt,
+    });
+  }
+
+  BookmarkListsCompanion copyWith(
+      {Value<int>? id,
+      Value<String>? syncId,
+      Value<String>? name,
+      Value<String?>? icon,
+      Value<String>? sessionAddress,
+      Value<int>? createdAt,
+      Value<int>? updatedAt}) {
+    return BookmarkListsCompanion(
+      id: id ?? this.id,
+      syncId: syncId ?? this.syncId,
+      name: name ?? this.name,
+      icon: icon ?? this.icon,
+      sessionAddress: sessionAddress ?? this.sessionAddress,
+      createdAt: createdAt ?? this.createdAt,
+      updatedAt: updatedAt ?? this.updatedAt,
+    );
+  }
+
+  @override
+  Map<String, Expression> toColumns(bool nullToAbsent) {
+    final map = <String, Expression>{};
+    if (id.present) {
+      map['id'] = Variable<int>(id.value);
+    }
+    if (syncId.present) {
+      map['sync_id'] = Variable<String>(syncId.value);
+    }
+    if (name.present) {
+      map['name'] = Variable<String>(name.value);
+    }
+    if (icon.present) {
+      map['icon'] = Variable<String>(icon.value);
+    }
+    if (sessionAddress.present) {
+      map['session_address'] = Variable<String>(sessionAddress.value);
+    }
+    if (createdAt.present) {
+      map['created_at'] = Variable<int>(createdAt.value);
+    }
+    if (updatedAt.present) {
+      map['updated_at'] = Variable<int>(updatedAt.value);
+    }
+    return map;
+  }
+
+  @override
+  String toString() {
+    return (StringBuffer('BookmarkListsCompanion(')
+          ..write('id: $id, ')
+          ..write('syncId: $syncId, ')
+          ..write('name: $name, ')
+          ..write('icon: $icon, ')
+          ..write('sessionAddress: $sessionAddress, ')
+          ..write('createdAt: $createdAt, ')
+          ..write('updatedAt: $updatedAt')
+          ..write(')'))
+        .toString();
+  }
+}
+
+class $BookmarkListItemsTable extends BookmarkListItems
+    with TableInfo<$BookmarkListItemsTable, BookmarkListItem> {
+  @override
+  final GeneratedDatabase attachedDatabase;
+  final String? _alias;
+  $BookmarkListItemsTable(this.attachedDatabase, [this._alias]);
+  static const VerificationMeta _listIdMeta = const VerificationMeta('listId');
+  @override
+  late final GeneratedColumn<int> listId = GeneratedColumn<int>(
+      'list_id', aliasedName, false,
+      type: DriftSqlType.int, requiredDuringInsert: true);
+  static const VerificationMeta _bookmarkIdMeta =
+      const VerificationMeta('bookmarkId');
+  @override
+  late final GeneratedColumn<int> bookmarkId = GeneratedColumn<int>(
+      'bookmark_id', aliasedName, false,
+      type: DriftSqlType.int, requiredDuringInsert: true);
+  static const VerificationMeta _addedAtMeta =
+      const VerificationMeta('addedAt');
+  @override
+  late final GeneratedColumn<int> addedAt = GeneratedColumn<int>(
+      'added_at', aliasedName, false,
+      type: DriftSqlType.int, requiredDuringInsert: true);
+  @override
+  List<GeneratedColumn> get $columns => [listId, bookmarkId, addedAt];
+  @override
+  String get aliasedName => _alias ?? actualTableName;
+  @override
+  String get actualTableName => $name;
+  static const String $name = 'bookmark_list_items';
+  @override
+  VerificationContext validateIntegrity(Insertable<BookmarkListItem> instance,
+      {bool isInserting = false}) {
+    final context = VerificationContext();
+    final data = instance.toColumns(true);
+    if (data.containsKey('list_id')) {
+      context.handle(_listIdMeta,
+          listId.isAcceptableOrUnknown(data['list_id']!, _listIdMeta));
+    } else if (isInserting) {
+      context.missing(_listIdMeta);
+    }
+    if (data.containsKey('bookmark_id')) {
+      context.handle(
+          _bookmarkIdMeta,
+          bookmarkId.isAcceptableOrUnknown(
+              data['bookmark_id']!, _bookmarkIdMeta));
+    } else if (isInserting) {
+      context.missing(_bookmarkIdMeta);
+    }
+    if (data.containsKey('added_at')) {
+      context.handle(_addedAtMeta,
+          addedAt.isAcceptableOrUnknown(data['added_at']!, _addedAtMeta));
+    } else if (isInserting) {
+      context.missing(_addedAtMeta);
+    }
+    return context;
+  }
+
+  @override
+  Set<GeneratedColumn> get $primaryKey => {listId, bookmarkId};
+  @override
+  BookmarkListItem map(Map<String, dynamic> data, {String? tablePrefix}) {
+    final effectivePrefix = tablePrefix != null ? '$tablePrefix.' : '';
+    return BookmarkListItem(
+      listId: attachedDatabase.typeMapping
+          .read(DriftSqlType.int, data['${effectivePrefix}list_id'])!,
+      bookmarkId: attachedDatabase.typeMapping
+          .read(DriftSqlType.int, data['${effectivePrefix}bookmark_id'])!,
+      addedAt: attachedDatabase.typeMapping
+          .read(DriftSqlType.int, data['${effectivePrefix}added_at'])!,
+    );
+  }
+
+  @override
+  $BookmarkListItemsTable createAlias(String alias) {
+    return $BookmarkListItemsTable(attachedDatabase, alias);
+  }
+}
+
+class BookmarkListItem extends DataClass
+    implements Insertable<BookmarkListItem> {
+  final int listId;
+  final int bookmarkId;
+  final int addedAt;
+  const BookmarkListItem(
+      {required this.listId, required this.bookmarkId, required this.addedAt});
+  @override
+  Map<String, Expression> toColumns(bool nullToAbsent) {
+    final map = <String, Expression>{};
+    map['list_id'] = Variable<int>(listId);
+    map['bookmark_id'] = Variable<int>(bookmarkId);
+    map['added_at'] = Variable<int>(addedAt);
+    return map;
+  }
+
+  BookmarkListItemsCompanion toCompanion(bool nullToAbsent) {
+    return BookmarkListItemsCompanion(
+      listId: Value(listId),
+      bookmarkId: Value(bookmarkId),
+      addedAt: Value(addedAt),
+    );
+  }
+
+  factory BookmarkListItem.fromJson(Map<String, dynamic> json,
+      {ValueSerializer? serializer}) {
+    serializer ??= driftRuntimeOptions.defaultSerializer;
+    return BookmarkListItem(
+      listId: serializer.fromJson<int>(json['listId']),
+      bookmarkId: serializer.fromJson<int>(json['bookmarkId']),
+      addedAt: serializer.fromJson<int>(json['addedAt']),
+    );
+  }
+  @override
+  Map<String, dynamic> toJson({ValueSerializer? serializer}) {
+    serializer ??= driftRuntimeOptions.defaultSerializer;
+    return <String, dynamic>{
+      'listId': serializer.toJson<int>(listId),
+      'bookmarkId': serializer.toJson<int>(bookmarkId),
+      'addedAt': serializer.toJson<int>(addedAt),
+    };
+  }
+
+  BookmarkListItem copyWith({int? listId, int? bookmarkId, int? addedAt}) =>
+      BookmarkListItem(
+        listId: listId ?? this.listId,
+        bookmarkId: bookmarkId ?? this.bookmarkId,
+        addedAt: addedAt ?? this.addedAt,
+      );
+  BookmarkListItem copyWithCompanion(BookmarkListItemsCompanion data) {
+    return BookmarkListItem(
+      listId: data.listId.present ? data.listId.value : this.listId,
+      bookmarkId:
+          data.bookmarkId.present ? data.bookmarkId.value : this.bookmarkId,
+      addedAt: data.addedAt.present ? data.addedAt.value : this.addedAt,
+    );
+  }
+
+  @override
+  String toString() {
+    return (StringBuffer('BookmarkListItem(')
+          ..write('listId: $listId, ')
+          ..write('bookmarkId: $bookmarkId, ')
+          ..write('addedAt: $addedAt')
+          ..write(')'))
+        .toString();
+  }
+
+  @override
+  int get hashCode => Object.hash(listId, bookmarkId, addedAt);
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      (other is BookmarkListItem &&
+          other.listId == this.listId &&
+          other.bookmarkId == this.bookmarkId &&
+          other.addedAt == this.addedAt);
+}
+
+class BookmarkListItemsCompanion extends UpdateCompanion<BookmarkListItem> {
+  final Value<int> listId;
+  final Value<int> bookmarkId;
+  final Value<int> addedAt;
+  final Value<int> rowid;
+  const BookmarkListItemsCompanion({
+    this.listId = const Value.absent(),
+    this.bookmarkId = const Value.absent(),
+    this.addedAt = const Value.absent(),
+    this.rowid = const Value.absent(),
+  });
+  BookmarkListItemsCompanion.insert({
+    required int listId,
+    required int bookmarkId,
+    required int addedAt,
+    this.rowid = const Value.absent(),
+  })  : listId = Value(listId),
+        bookmarkId = Value(bookmarkId),
+        addedAt = Value(addedAt);
+  static Insertable<BookmarkListItem> custom({
+    Expression<int>? listId,
+    Expression<int>? bookmarkId,
+    Expression<int>? addedAt,
+    Expression<int>? rowid,
+  }) {
+    return RawValuesInsertable({
+      if (listId != null) 'list_id': listId,
+      if (bookmarkId != null) 'bookmark_id': bookmarkId,
+      if (addedAt != null) 'added_at': addedAt,
+      if (rowid != null) 'rowid': rowid,
+    });
+  }
+
+  BookmarkListItemsCompanion copyWith(
+      {Value<int>? listId,
+      Value<int>? bookmarkId,
+      Value<int>? addedAt,
+      Value<int>? rowid}) {
+    return BookmarkListItemsCompanion(
+      listId: listId ?? this.listId,
+      bookmarkId: bookmarkId ?? this.bookmarkId,
+      addedAt: addedAt ?? this.addedAt,
+      rowid: rowid ?? this.rowid,
+    );
+  }
+
+  @override
+  Map<String, Expression> toColumns(bool nullToAbsent) {
+    final map = <String, Expression>{};
+    if (listId.present) {
+      map['list_id'] = Variable<int>(listId.value);
+    }
+    if (bookmarkId.present) {
+      map['bookmark_id'] = Variable<int>(bookmarkId.value);
+    }
+    if (addedAt.present) {
+      map['added_at'] = Variable<int>(addedAt.value);
+    }
+    if (rowid.present) {
+      map['rowid'] = Variable<int>(rowid.value);
+    }
+    return map;
+  }
+
+  @override
+  String toString() {
+    return (StringBuffer('BookmarkListItemsCompanion(')
+          ..write('listId: $listId, ')
+          ..write('bookmarkId: $bookmarkId, ')
+          ..write('addedAt: $addedAt, ')
+          ..write('rowid: $rowid')
+          ..write(')'))
+        .toString();
+  }
+}
+
+class $SettingsSyncStatesTable extends SettingsSyncStates
+    with TableInfo<$SettingsSyncStatesTable, SettingsSyncState> {
+  @override
+  final GeneratedDatabase attachedDatabase;
+  final String? _alias;
+  $SettingsSyncStatesTable(this.attachedDatabase, [this._alias]);
+  static const VerificationMeta _sessionAddressMeta =
+      const VerificationMeta('sessionAddress');
+  @override
+  late final GeneratedColumn<String> sessionAddress = GeneratedColumn<String>(
+      'session_address', aliasedName, false,
+      type: DriftSqlType.string, requiredDuringInsert: true);
+  static const VerificationMeta _stateMeta = const VerificationMeta('state');
+  @override
+  late final GeneratedColumn<String> state = GeneratedColumn<String>(
+      'state', aliasedName, false,
+      type: DriftSqlType.string, requiredDuringInsert: true);
+  @override
+  List<GeneratedColumn> get $columns => [sessionAddress, state];
+  @override
+  String get aliasedName => _alias ?? actualTableName;
+  @override
+  String get actualTableName => $name;
+  static const String $name = 'settings_sync_states';
+  @override
+  VerificationContext validateIntegrity(Insertable<SettingsSyncState> instance,
+      {bool isInserting = false}) {
+    final context = VerificationContext();
+    final data = instance.toColumns(true);
+    if (data.containsKey('session_address')) {
+      context.handle(
+          _sessionAddressMeta,
+          sessionAddress.isAcceptableOrUnknown(
+              data['session_address']!, _sessionAddressMeta));
+    } else if (isInserting) {
+      context.missing(_sessionAddressMeta);
+    }
+    if (data.containsKey('state')) {
+      context.handle(
+          _stateMeta, state.isAcceptableOrUnknown(data['state']!, _stateMeta));
+    } else if (isInserting) {
+      context.missing(_stateMeta);
+    }
+    return context;
+  }
+
+  @override
+  Set<GeneratedColumn> get $primaryKey => {sessionAddress};
+  @override
+  SettingsSyncState map(Map<String, dynamic> data, {String? tablePrefix}) {
+    final effectivePrefix = tablePrefix != null ? '$tablePrefix.' : '';
+    return SettingsSyncState(
+      sessionAddress: attachedDatabase.typeMapping.read(
+          DriftSqlType.string, data['${effectivePrefix}session_address'])!,
+      state: attachedDatabase.typeMapping
+          .read(DriftSqlType.string, data['${effectivePrefix}state'])!,
+    );
+  }
+
+  @override
+  $SettingsSyncStatesTable createAlias(String alias) {
+    return $SettingsSyncStatesTable(attachedDatabase, alias);
+  }
+}
+
+class SettingsSyncState extends DataClass
+    implements Insertable<SettingsSyncState> {
+  final String sessionAddress;
+  final String state;
+  const SettingsSyncState({required this.sessionAddress, required this.state});
+  @override
+  Map<String, Expression> toColumns(bool nullToAbsent) {
+    final map = <String, Expression>{};
+    map['session_address'] = Variable<String>(sessionAddress);
+    map['state'] = Variable<String>(state);
+    return map;
+  }
+
+  SettingsSyncStatesCompanion toCompanion(bool nullToAbsent) {
+    return SettingsSyncStatesCompanion(
+      sessionAddress: Value(sessionAddress),
+      state: Value(state),
+    );
+  }
+
+  factory SettingsSyncState.fromJson(Map<String, dynamic> json,
+      {ValueSerializer? serializer}) {
+    serializer ??= driftRuntimeOptions.defaultSerializer;
+    return SettingsSyncState(
+      sessionAddress: serializer.fromJson<String>(json['sessionAddress']),
+      state: serializer.fromJson<String>(json['state']),
+    );
+  }
+  @override
+  Map<String, dynamic> toJson({ValueSerializer? serializer}) {
+    serializer ??= driftRuntimeOptions.defaultSerializer;
+    return <String, dynamic>{
+      'sessionAddress': serializer.toJson<String>(sessionAddress),
+      'state': serializer.toJson<String>(state),
+    };
+  }
+
+  SettingsSyncState copyWith({String? sessionAddress, String? state}) =>
+      SettingsSyncState(
+        sessionAddress: sessionAddress ?? this.sessionAddress,
+        state: state ?? this.state,
+      );
+  SettingsSyncState copyWithCompanion(SettingsSyncStatesCompanion data) {
+    return SettingsSyncState(
+      sessionAddress: data.sessionAddress.present
+          ? data.sessionAddress.value
+          : this.sessionAddress,
+      state: data.state.present ? data.state.value : this.state,
+    );
+  }
+
+  @override
+  String toString() {
+    return (StringBuffer('SettingsSyncState(')
+          ..write('sessionAddress: $sessionAddress, ')
+          ..write('state: $state')
+          ..write(')'))
+        .toString();
+  }
+
+  @override
+  int get hashCode => Object.hash(sessionAddress, state);
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      (other is SettingsSyncState &&
+          other.sessionAddress == this.sessionAddress &&
+          other.state == this.state);
+}
+
+class SettingsSyncStatesCompanion extends UpdateCompanion<SettingsSyncState> {
+  final Value<String> sessionAddress;
+  final Value<String> state;
+  final Value<int> rowid;
+  const SettingsSyncStatesCompanion({
+    this.sessionAddress = const Value.absent(),
+    this.state = const Value.absent(),
+    this.rowid = const Value.absent(),
+  });
+  SettingsSyncStatesCompanion.insert({
+    required String sessionAddress,
+    required String state,
+    this.rowid = const Value.absent(),
+  })  : sessionAddress = Value(sessionAddress),
+        state = Value(state);
+  static Insertable<SettingsSyncState> custom({
+    Expression<String>? sessionAddress,
+    Expression<String>? state,
+    Expression<int>? rowid,
+  }) {
+    return RawValuesInsertable({
+      if (sessionAddress != null) 'session_address': sessionAddress,
+      if (state != null) 'state': state,
+      if (rowid != null) 'rowid': rowid,
+    });
+  }
+
+  SettingsSyncStatesCompanion copyWith(
+      {Value<String>? sessionAddress,
+      Value<String>? state,
+      Value<int>? rowid}) {
+    return SettingsSyncStatesCompanion(
+      sessionAddress: sessionAddress ?? this.sessionAddress,
+      state: state ?? this.state,
+      rowid: rowid ?? this.rowid,
+    );
+  }
+
+  @override
+  Map<String, Expression> toColumns(bool nullToAbsent) {
+    final map = <String, Expression>{};
+    if (sessionAddress.present) {
+      map['session_address'] = Variable<String>(sessionAddress.value);
+    }
+    if (state.present) {
+      map['state'] = Variable<String>(state.value);
+    }
+    if (rowid.present) {
+      map['rowid'] = Variable<int>(rowid.value);
+    }
+    return map;
+  }
+
+  @override
+  String toString() {
+    return (StringBuffer('SettingsSyncStatesCompanion(')
+          ..write('sessionAddress: $sessionAddress, ')
+          ..write('state: $state, ')
+          ..write('rowid: $rowid')
           ..write(')'))
         .toString();
   }
@@ -9630,6 +10478,11 @@ abstract class _$AppDatabase extends GeneratedDatabase {
   late final $BookmarkedAppsTable bookmarkedApps = $BookmarkedAppsTable(this);
   late final $BookmarkedPostsTable bookmarkedPosts =
       $BookmarkedPostsTable(this);
+  late final $BookmarkListsTable bookmarkLists = $BookmarkListsTable(this);
+  late final $BookmarkListItemsTable bookmarkListItems =
+      $BookmarkListItemsTable(this);
+  late final $SettingsSyncStatesTable settingsSyncStates =
+      $SettingsSyncStatesTable(this);
   late final $ActivityEventsTable activityEvents = $ActivityEventsTable(this);
   late final $SavedStickersTable savedStickers = $SavedStickersTable(this);
   late final $ConnectedSitesTable connectedSites = $ConnectedSitesTable(this);
@@ -9659,6 +10512,9 @@ abstract class _$AppDatabase extends GeneratedDatabase {
         attachmentCache,
         bookmarkedApps,
         bookmarkedPosts,
+        bookmarkLists,
+        bookmarkListItems,
+        settingsSyncStates,
         activityEvents,
         savedStickers,
         connectedSites,
@@ -9950,7 +10806,11 @@ class $$MessagesTableTableManager extends RootTableManager<
             isRead: isRead,
           ),
           withReferenceMapper: (p0) => p0
-              .map((e) => (e.readTable(table), BaseReferences(db, table, e)))
+              .map((e) => (
+                    e.readTable<$MessagesTable, Message>(table),
+                    BaseReferences<_$AppDatabase, $MessagesTable, Message>(
+                        db, table, e)
+                  ))
               .toList(),
           prefetchHooksCallback: null,
         ));
@@ -10413,7 +11273,11 @@ class $$ContactsTableTableManager extends RootTableManager<
             bookmarked: bookmarked,
           ),
           withReferenceMapper: (p0) => p0
-              .map((e) => (e.readTable(table), BaseReferences(db, table, e)))
+              .map((e) => (
+                    e.readTable<$ContactsTable, Contact>(table),
+                    BaseReferences<_$AppDatabase, $ContactsTable, Contact>(
+                        db, table, e)
+                  ))
               .toList(),
           prefetchHooksCallback: null,
         ));
@@ -10681,7 +11545,11 @@ class $$ConversationsTableTableManager extends RootTableManager<
             rowid: rowid,
           ),
           withReferenceMapper: (p0) => p0
-              .map((e) => (e.readTable(table), BaseReferences(db, table, e)))
+              .map((e) => (
+                    e.readTable<$ConversationsTable, Conversation>(table),
+                    BaseReferences<_$AppDatabase, $ConversationsTable,
+                        Conversation>(db, table, e)
+                  ))
               .toList(),
           prefetchHooksCallback: null,
         ));
@@ -10845,7 +11713,11 @@ class $$SettingsTableTableManager extends RootTableManager<
             updatedAt: updatedAt,
           ),
           withReferenceMapper: (p0) => p0
-              .map((e) => (e.readTable(table), BaseReferences(db, table, e)))
+              .map((e) => (
+                    e.readTable<$SettingsTable, Setting>(table),
+                    BaseReferences<_$AppDatabase, $SettingsTable, Setting>(
+                        db, table, e)
+                  ))
               .toList(),
           prefetchHooksCallback: null,
         ));
@@ -11040,7 +11912,11 @@ class $$FeedServersTableTableManager extends RootTableManager<
             updatedAt: updatedAt,
           ),
           withReferenceMapper: (p0) => p0
-              .map((e) => (e.readTable(table), BaseReferences(db, table, e)))
+              .map((e) => (
+                    e.readTable<$FeedServersTable, FeedServer>(table),
+                    BaseReferences<_$AppDatabase, $FeedServersTable,
+                        FeedServer>(db, table, e)
+                  ))
               .toList(),
           prefetchHooksCallback: null,
         ));
@@ -11231,7 +12107,11 @@ class $$RpcServersTableTableManager extends RootTableManager<
             updatedAt: updatedAt,
           ),
           withReferenceMapper: (p0) => p0
-              .map((e) => (e.readTable(table), BaseReferences(db, table, e)))
+              .map((e) => (
+                    e.readTable<$RpcServersTable, RpcServer>(table),
+                    BaseReferences<_$AppDatabase, $RpcServersTable, RpcServer>(
+                        db, table, e)
+                  ))
               .toList(),
           prefetchHooksCallback: null,
         ));
@@ -11257,6 +12137,7 @@ typedef $$FeedListsTableCreateCompanionBuilder = FeedListsCompanion Function({
   required int createdAt,
   required int updatedAt,
   Value<bool> isSingle,
+  Value<String?> syncId,
 });
 typedef $$FeedListsTableUpdateCompanionBuilder = FeedListsCompanion Function({
   Value<int> id,
@@ -11266,6 +12147,7 @@ typedef $$FeedListsTableUpdateCompanionBuilder = FeedListsCompanion Function({
   Value<int> createdAt,
   Value<int> updatedAt,
   Value<bool> isSingle,
+  Value<String?> syncId,
 });
 
 final class $$FeedListsTableReferences
@@ -11275,8 +12157,7 @@ final class $$FeedListsTableReferences
   static MultiTypedResultKey<$ListFeedsTable, List<ListFeed>>
       _listFeedsRefsTable(_$AppDatabase db) =>
           MultiTypedResultKey.fromTable(db.listFeeds,
-              aliasName:
-                  $_aliasNameGenerator(db.feedLists.id, db.listFeeds.listId));
+              aliasName: 'feed_lists__id__list_feeds__list_id');
 
   $$ListFeedsTableProcessedTableManager get listFeedsRefs {
     final manager = $$ListFeedsTableTableManager($_db, $_db.listFeeds)
@@ -11290,8 +12171,7 @@ final class $$FeedListsTableReferences
   static MultiTypedResultKey<$FollowedAccountsTable, List<FollowedAccount>>
       _followedAccountsRefsTable(_$AppDatabase db) =>
           MultiTypedResultKey.fromTable(db.followedAccounts,
-              aliasName: $_aliasNameGenerator(
-                  db.feedLists.id, db.followedAccounts.listId));
+              aliasName: 'feed_lists__id__followed_accounts__list_id');
 
   $$FollowedAccountsTableProcessedTableManager get followedAccountsRefs {
     final manager =
@@ -11307,8 +12187,7 @@ final class $$FeedListsTableReferences
   static MultiTypedResultKey<$MutedChannelsTable, List<MutedChannel>>
       _mutedChannelsRefsTable(_$AppDatabase db) =>
           MultiTypedResultKey.fromTable(db.mutedChannels,
-              aliasName: $_aliasNameGenerator(
-                  db.feedLists.id, db.mutedChannels.listId));
+              aliasName: 'feed_lists__id__muted_channels__list_id');
 
   $$MutedChannelsTableProcessedTableManager get mutedChannelsRefs {
     final manager = $$MutedChannelsTableTableManager($_db, $_db.mutedChannels)
@@ -11350,6 +12229,9 @@ class $$FeedListsTableFilterComposer
 
   ColumnFilters<bool> get isSingle => $composableBuilder(
       column: $table.isSingle, builder: (column) => ColumnFilters(column));
+
+  ColumnFilters<String> get syncId => $composableBuilder(
+      column: $table.syncId, builder: (column) => ColumnFilters(column));
 
   Expression<bool> listFeedsRefs(
       Expression<bool> Function($$ListFeedsTableFilterComposer f) f) {
@@ -11445,6 +12327,9 @@ class $$FeedListsTableOrderingComposer
 
   ColumnOrderings<bool> get isSingle => $composableBuilder(
       column: $table.isSingle, builder: (column) => ColumnOrderings(column));
+
+  ColumnOrderings<String> get syncId => $composableBuilder(
+      column: $table.syncId, builder: (column) => ColumnOrderings(column));
 }
 
 class $$FeedListsTableAnnotationComposer
@@ -11476,6 +12361,9 @@ class $$FeedListsTableAnnotationComposer
 
   GeneratedColumn<bool> get isSingle =>
       $composableBuilder(column: $table.isSingle, builder: (column) => column);
+
+  GeneratedColumn<String> get syncId =>
+      $composableBuilder(column: $table.syncId, builder: (column) => column);
 
   Expression<T> listFeedsRefs<T extends Object>(
       Expression<T> Function($$ListFeedsTableAnnotationComposer a) f) {
@@ -11574,6 +12462,7 @@ class $$FeedListsTableTableManager extends RootTableManager<
             Value<int> createdAt = const Value.absent(),
             Value<int> updatedAt = const Value.absent(),
             Value<bool> isSingle = const Value.absent(),
+            Value<String?> syncId = const Value.absent(),
           }) =>
               FeedListsCompanion(
             id: id,
@@ -11583,6 +12472,7 @@ class $$FeedListsTableTableManager extends RootTableManager<
             createdAt: createdAt,
             updatedAt: updatedAt,
             isSingle: isSingle,
+            syncId: syncId,
           ),
           createCompanionCallback: ({
             Value<int> id = const Value.absent(),
@@ -11592,6 +12482,7 @@ class $$FeedListsTableTableManager extends RootTableManager<
             required int createdAt,
             required int updatedAt,
             Value<bool> isSingle = const Value.absent(),
+            Value<String?> syncId = const Value.absent(),
           }) =>
               FeedListsCompanion.insert(
             id: id,
@@ -11601,10 +12492,11 @@ class $$FeedListsTableTableManager extends RootTableManager<
             createdAt: createdAt,
             updatedAt: updatedAt,
             isSingle: isSingle,
+            syncId: syncId,
           ),
           withReferenceMapper: (p0) => p0
               .map((e) => (
-                    e.readTable(table),
+                    e.readTable<$FeedListsTable, FeedListData>(table),
                     $$FeedListsTableReferences(db, table, e)
                   ))
               .toList(),
@@ -11623,43 +12515,43 @@ class $$FeedListsTableTableManager extends RootTableManager<
               getPrefetchedDataCallback: (items) async {
                 return [
                   if (listFeedsRefs)
-                    await $_getPrefetchedData<FeedListData, $FeedListsTable,
-                            ListFeed>(
+                    await $_getPrefetchedDataByColumns<FeedListData,
+                            $FeedListsTable, ListFeed, $ListFeedsTable>(
                         currentTable: table,
                         referencedTable:
                             $$FeedListsTableReferences._listFeedsRefsTable(db),
                         managerFromTypedResult: (p0) =>
                             $$FeedListsTableReferences(db, table, p0)
                                 .listFeedsRefs,
-                        referencedItemsForCurrentItem: (item,
-                                referencedItems) =>
-                            referencedItems.where((e) => e.listId == item.id),
+                        currentColumn: 'id',
+                        referencedColumn: 'list_id',
                         typedResults: items),
                   if (followedAccountsRefs)
-                    await $_getPrefetchedData<FeedListData, $FeedListsTable,
-                            FollowedAccount>(
+                    await $_getPrefetchedDataByColumns<
+                            FeedListData,
+                            $FeedListsTable,
+                            FollowedAccount,
+                            $FollowedAccountsTable>(
                         currentTable: table,
                         referencedTable: $$FeedListsTableReferences
                             ._followedAccountsRefsTable(db),
                         managerFromTypedResult: (p0) =>
                             $$FeedListsTableReferences(db, table, p0)
                                 .followedAccountsRefs,
-                        referencedItemsForCurrentItem: (item,
-                                referencedItems) =>
-                            referencedItems.where((e) => e.listId == item.id),
+                        currentColumn: 'id',
+                        referencedColumn: 'list_id',
                         typedResults: items),
                   if (mutedChannelsRefs)
-                    await $_getPrefetchedData<FeedListData, $FeedListsTable,
-                            MutedChannel>(
+                    await $_getPrefetchedDataByColumns<FeedListData,
+                            $FeedListsTable, MutedChannel, $MutedChannelsTable>(
                         currentTable: table,
                         referencedTable: $$FeedListsTableReferences
                             ._mutedChannelsRefsTable(db),
                         managerFromTypedResult: (p0) =>
                             $$FeedListsTableReferences(db, table, p0)
                                 .mutedChannelsRefs,
-                        referencedItemsForCurrentItem: (item,
-                                referencedItems) =>
-                            referencedItems.where((e) => e.listId == item.id),
+                        currentColumn: 'id',
+                        referencedColumn: 'list_id',
                         typedResults: items)
                 ];
               },
@@ -11708,8 +12600,8 @@ final class $$ListFeedsTableReferences
     extends BaseReferences<_$AppDatabase, $ListFeedsTable, ListFeed> {
   $$ListFeedsTableReferences(super.$_db, super.$_table, super.$_typedResult);
 
-  static $FeedListsTable _listIdTable(_$AppDatabase db) => db.feedLists
-      .createAlias($_aliasNameGenerator(db.listFeeds.listId, db.feedLists.id));
+  static $FeedListsTable _listIdTable(_$AppDatabase db) =>
+      db.feedLists.createAlias('list_feeds__list_id__feed_lists__id');
 
   $$FeedListsTableProcessedTableManager get listId {
     final $_column = $_itemColumn<int>('list_id')!;
@@ -11945,7 +12837,7 @@ class $$ListFeedsTableTableManager extends RootTableManager<
           ),
           withReferenceMapper: (p0) => p0
               .map((e) => (
-                    e.readTable(table),
+                    e.readTable<$ListFeedsTable, ListFeed>(table),
                     $$ListFeedsTableReferences(db, table, e)
                   ))
               .toList(),
@@ -12237,7 +13129,11 @@ class $$FeedCacheTableTableManager extends RootTableManager<
             interactions: interactions,
           ),
           withReferenceMapper: (p0) => p0
-              .map((e) => (e.readTable(table), BaseReferences(db, table, e)))
+              .map((e) => (
+                    e.readTable<$FeedCacheTable, FeedCacheData>(table),
+                    BaseReferences<_$AppDatabase, $FeedCacheTable,
+                        FeedCacheData>(db, table, e)
+                  ))
               .toList(),
           prefetchHooksCallback: null,
         ));
@@ -12443,7 +13339,12 @@ class $$AttachmentCacheTableTableManager extends RootTableManager<
             rowid: rowid,
           ),
           withReferenceMapper: (p0) => p0
-              .map((e) => (e.readTable(table), BaseReferences(db, table, e)))
+              .map((e) => (
+                    e.readTable<$AttachmentCacheTable, AttachmentCacheData>(
+                        table),
+                    BaseReferences<_$AppDatabase, $AttachmentCacheTable,
+                        AttachmentCacheData>(db, table, e)
+                  ))
               .toList(),
           prefetchHooksCallback: null,
         ));
@@ -12797,7 +13698,11 @@ class $$BookmarkedAppsTableTableManager extends RootTableManager<
             nextUpdate: nextUpdate,
           ),
           withReferenceMapper: (p0) => p0
-              .map((e) => (e.readTable(table), BaseReferences(db, table, e)))
+              .map((e) => (
+                    e.readTable<$BookmarkedAppsTable, BookmarkedApp>(table),
+                    BaseReferences<_$AppDatabase, $BookmarkedAppsTable,
+                        BookmarkedApp>(db, table, e)
+                  ))
               .toList(),
           prefetchHooksCallback: null,
         ));
@@ -13043,7 +13948,11 @@ class $$BookmarkedPostsTableTableManager extends RootTableManager<
             etag: etag,
           ),
           withReferenceMapper: (p0) => p0
-              .map((e) => (e.readTable(table), BaseReferences(db, table, e)))
+              .map((e) => (
+                    e.readTable<$BookmarkedPostsTable, BookmarkedPost>(table),
+                    BaseReferences<_$AppDatabase, $BookmarkedPostsTable,
+                        BookmarkedPost>(db, table, e)
+                  ))
               .toList(),
           prefetchHooksCallback: null,
         ));
@@ -13063,6 +13972,496 @@ typedef $$BookmarkedPostsTableProcessedTableManager = ProcessedTableManager<
       BaseReferences<_$AppDatabase, $BookmarkedPostsTable, BookmarkedPost>
     ),
     BookmarkedPost,
+    PrefetchHooks Function()>;
+typedef $$BookmarkListsTableCreateCompanionBuilder = BookmarkListsCompanion
+    Function({
+  Value<int> id,
+  required String syncId,
+  required String name,
+  Value<String?> icon,
+  required String sessionAddress,
+  required int createdAt,
+  required int updatedAt,
+});
+typedef $$BookmarkListsTableUpdateCompanionBuilder = BookmarkListsCompanion
+    Function({
+  Value<int> id,
+  Value<String> syncId,
+  Value<String> name,
+  Value<String?> icon,
+  Value<String> sessionAddress,
+  Value<int> createdAt,
+  Value<int> updatedAt,
+});
+
+class $$BookmarkListsTableFilterComposer
+    extends Composer<_$AppDatabase, $BookmarkListsTable> {
+  $$BookmarkListsTableFilterComposer({
+    required super.$db,
+    required super.$table,
+    super.joinBuilder,
+    super.$addJoinBuilderToRootComposer,
+    super.$removeJoinBuilderFromRootComposer,
+  });
+  ColumnFilters<int> get id => $composableBuilder(
+      column: $table.id, builder: (column) => ColumnFilters(column));
+
+  ColumnFilters<String> get syncId => $composableBuilder(
+      column: $table.syncId, builder: (column) => ColumnFilters(column));
+
+  ColumnFilters<String> get name => $composableBuilder(
+      column: $table.name, builder: (column) => ColumnFilters(column));
+
+  ColumnFilters<String> get icon => $composableBuilder(
+      column: $table.icon, builder: (column) => ColumnFilters(column));
+
+  ColumnFilters<String> get sessionAddress => $composableBuilder(
+      column: $table.sessionAddress,
+      builder: (column) => ColumnFilters(column));
+
+  ColumnFilters<int> get createdAt => $composableBuilder(
+      column: $table.createdAt, builder: (column) => ColumnFilters(column));
+
+  ColumnFilters<int> get updatedAt => $composableBuilder(
+      column: $table.updatedAt, builder: (column) => ColumnFilters(column));
+}
+
+class $$BookmarkListsTableOrderingComposer
+    extends Composer<_$AppDatabase, $BookmarkListsTable> {
+  $$BookmarkListsTableOrderingComposer({
+    required super.$db,
+    required super.$table,
+    super.joinBuilder,
+    super.$addJoinBuilderToRootComposer,
+    super.$removeJoinBuilderFromRootComposer,
+  });
+  ColumnOrderings<int> get id => $composableBuilder(
+      column: $table.id, builder: (column) => ColumnOrderings(column));
+
+  ColumnOrderings<String> get syncId => $composableBuilder(
+      column: $table.syncId, builder: (column) => ColumnOrderings(column));
+
+  ColumnOrderings<String> get name => $composableBuilder(
+      column: $table.name, builder: (column) => ColumnOrderings(column));
+
+  ColumnOrderings<String> get icon => $composableBuilder(
+      column: $table.icon, builder: (column) => ColumnOrderings(column));
+
+  ColumnOrderings<String> get sessionAddress => $composableBuilder(
+      column: $table.sessionAddress,
+      builder: (column) => ColumnOrderings(column));
+
+  ColumnOrderings<int> get createdAt => $composableBuilder(
+      column: $table.createdAt, builder: (column) => ColumnOrderings(column));
+
+  ColumnOrderings<int> get updatedAt => $composableBuilder(
+      column: $table.updatedAt, builder: (column) => ColumnOrderings(column));
+}
+
+class $$BookmarkListsTableAnnotationComposer
+    extends Composer<_$AppDatabase, $BookmarkListsTable> {
+  $$BookmarkListsTableAnnotationComposer({
+    required super.$db,
+    required super.$table,
+    super.joinBuilder,
+    super.$addJoinBuilderToRootComposer,
+    super.$removeJoinBuilderFromRootComposer,
+  });
+  GeneratedColumn<int> get id =>
+      $composableBuilder(column: $table.id, builder: (column) => column);
+
+  GeneratedColumn<String> get syncId =>
+      $composableBuilder(column: $table.syncId, builder: (column) => column);
+
+  GeneratedColumn<String> get name =>
+      $composableBuilder(column: $table.name, builder: (column) => column);
+
+  GeneratedColumn<String> get icon =>
+      $composableBuilder(column: $table.icon, builder: (column) => column);
+
+  GeneratedColumn<String> get sessionAddress => $composableBuilder(
+      column: $table.sessionAddress, builder: (column) => column);
+
+  GeneratedColumn<int> get createdAt =>
+      $composableBuilder(column: $table.createdAt, builder: (column) => column);
+
+  GeneratedColumn<int> get updatedAt =>
+      $composableBuilder(column: $table.updatedAt, builder: (column) => column);
+}
+
+class $$BookmarkListsTableTableManager extends RootTableManager<
+    _$AppDatabase,
+    $BookmarkListsTable,
+    BookmarkList,
+    $$BookmarkListsTableFilterComposer,
+    $$BookmarkListsTableOrderingComposer,
+    $$BookmarkListsTableAnnotationComposer,
+    $$BookmarkListsTableCreateCompanionBuilder,
+    $$BookmarkListsTableUpdateCompanionBuilder,
+    (
+      BookmarkList,
+      BaseReferences<_$AppDatabase, $BookmarkListsTable, BookmarkList>
+    ),
+    BookmarkList,
+    PrefetchHooks Function()> {
+  $$BookmarkListsTableTableManager(_$AppDatabase db, $BookmarkListsTable table)
+      : super(TableManagerState(
+          db: db,
+          table: table,
+          createFilteringComposer: () =>
+              $$BookmarkListsTableFilterComposer($db: db, $table: table),
+          createOrderingComposer: () =>
+              $$BookmarkListsTableOrderingComposer($db: db, $table: table),
+          createComputedFieldComposer: () =>
+              $$BookmarkListsTableAnnotationComposer($db: db, $table: table),
+          updateCompanionCallback: ({
+            Value<int> id = const Value.absent(),
+            Value<String> syncId = const Value.absent(),
+            Value<String> name = const Value.absent(),
+            Value<String?> icon = const Value.absent(),
+            Value<String> sessionAddress = const Value.absent(),
+            Value<int> createdAt = const Value.absent(),
+            Value<int> updatedAt = const Value.absent(),
+          }) =>
+              BookmarkListsCompanion(
+            id: id,
+            syncId: syncId,
+            name: name,
+            icon: icon,
+            sessionAddress: sessionAddress,
+            createdAt: createdAt,
+            updatedAt: updatedAt,
+          ),
+          createCompanionCallback: ({
+            Value<int> id = const Value.absent(),
+            required String syncId,
+            required String name,
+            Value<String?> icon = const Value.absent(),
+            required String sessionAddress,
+            required int createdAt,
+            required int updatedAt,
+          }) =>
+              BookmarkListsCompanion.insert(
+            id: id,
+            syncId: syncId,
+            name: name,
+            icon: icon,
+            sessionAddress: sessionAddress,
+            createdAt: createdAt,
+            updatedAt: updatedAt,
+          ),
+          withReferenceMapper: (p0) => p0
+              .map((e) => (
+                    e.readTable<$BookmarkListsTable, BookmarkList>(table),
+                    BaseReferences<_$AppDatabase, $BookmarkListsTable,
+                        BookmarkList>(db, table, e)
+                  ))
+              .toList(),
+          prefetchHooksCallback: null,
+        ));
+}
+
+typedef $$BookmarkListsTableProcessedTableManager = ProcessedTableManager<
+    _$AppDatabase,
+    $BookmarkListsTable,
+    BookmarkList,
+    $$BookmarkListsTableFilterComposer,
+    $$BookmarkListsTableOrderingComposer,
+    $$BookmarkListsTableAnnotationComposer,
+    $$BookmarkListsTableCreateCompanionBuilder,
+    $$BookmarkListsTableUpdateCompanionBuilder,
+    (
+      BookmarkList,
+      BaseReferences<_$AppDatabase, $BookmarkListsTable, BookmarkList>
+    ),
+    BookmarkList,
+    PrefetchHooks Function()>;
+typedef $$BookmarkListItemsTableCreateCompanionBuilder
+    = BookmarkListItemsCompanion Function({
+  required int listId,
+  required int bookmarkId,
+  required int addedAt,
+  Value<int> rowid,
+});
+typedef $$BookmarkListItemsTableUpdateCompanionBuilder
+    = BookmarkListItemsCompanion Function({
+  Value<int> listId,
+  Value<int> bookmarkId,
+  Value<int> addedAt,
+  Value<int> rowid,
+});
+
+class $$BookmarkListItemsTableFilterComposer
+    extends Composer<_$AppDatabase, $BookmarkListItemsTable> {
+  $$BookmarkListItemsTableFilterComposer({
+    required super.$db,
+    required super.$table,
+    super.joinBuilder,
+    super.$addJoinBuilderToRootComposer,
+    super.$removeJoinBuilderFromRootComposer,
+  });
+  ColumnFilters<int> get listId => $composableBuilder(
+      column: $table.listId, builder: (column) => ColumnFilters(column));
+
+  ColumnFilters<int> get bookmarkId => $composableBuilder(
+      column: $table.bookmarkId, builder: (column) => ColumnFilters(column));
+
+  ColumnFilters<int> get addedAt => $composableBuilder(
+      column: $table.addedAt, builder: (column) => ColumnFilters(column));
+}
+
+class $$BookmarkListItemsTableOrderingComposer
+    extends Composer<_$AppDatabase, $BookmarkListItemsTable> {
+  $$BookmarkListItemsTableOrderingComposer({
+    required super.$db,
+    required super.$table,
+    super.joinBuilder,
+    super.$addJoinBuilderToRootComposer,
+    super.$removeJoinBuilderFromRootComposer,
+  });
+  ColumnOrderings<int> get listId => $composableBuilder(
+      column: $table.listId, builder: (column) => ColumnOrderings(column));
+
+  ColumnOrderings<int> get bookmarkId => $composableBuilder(
+      column: $table.bookmarkId, builder: (column) => ColumnOrderings(column));
+
+  ColumnOrderings<int> get addedAt => $composableBuilder(
+      column: $table.addedAt, builder: (column) => ColumnOrderings(column));
+}
+
+class $$BookmarkListItemsTableAnnotationComposer
+    extends Composer<_$AppDatabase, $BookmarkListItemsTable> {
+  $$BookmarkListItemsTableAnnotationComposer({
+    required super.$db,
+    required super.$table,
+    super.joinBuilder,
+    super.$addJoinBuilderToRootComposer,
+    super.$removeJoinBuilderFromRootComposer,
+  });
+  GeneratedColumn<int> get listId =>
+      $composableBuilder(column: $table.listId, builder: (column) => column);
+
+  GeneratedColumn<int> get bookmarkId => $composableBuilder(
+      column: $table.bookmarkId, builder: (column) => column);
+
+  GeneratedColumn<int> get addedAt =>
+      $composableBuilder(column: $table.addedAt, builder: (column) => column);
+}
+
+class $$BookmarkListItemsTableTableManager extends RootTableManager<
+    _$AppDatabase,
+    $BookmarkListItemsTable,
+    BookmarkListItem,
+    $$BookmarkListItemsTableFilterComposer,
+    $$BookmarkListItemsTableOrderingComposer,
+    $$BookmarkListItemsTableAnnotationComposer,
+    $$BookmarkListItemsTableCreateCompanionBuilder,
+    $$BookmarkListItemsTableUpdateCompanionBuilder,
+    (
+      BookmarkListItem,
+      BaseReferences<_$AppDatabase, $BookmarkListItemsTable, BookmarkListItem>
+    ),
+    BookmarkListItem,
+    PrefetchHooks Function()> {
+  $$BookmarkListItemsTableTableManager(
+      _$AppDatabase db, $BookmarkListItemsTable table)
+      : super(TableManagerState(
+          db: db,
+          table: table,
+          createFilteringComposer: () =>
+              $$BookmarkListItemsTableFilterComposer($db: db, $table: table),
+          createOrderingComposer: () =>
+              $$BookmarkListItemsTableOrderingComposer($db: db, $table: table),
+          createComputedFieldComposer: () =>
+              $$BookmarkListItemsTableAnnotationComposer(
+                  $db: db, $table: table),
+          updateCompanionCallback: ({
+            Value<int> listId = const Value.absent(),
+            Value<int> bookmarkId = const Value.absent(),
+            Value<int> addedAt = const Value.absent(),
+            Value<int> rowid = const Value.absent(),
+          }) =>
+              BookmarkListItemsCompanion(
+            listId: listId,
+            bookmarkId: bookmarkId,
+            addedAt: addedAt,
+            rowid: rowid,
+          ),
+          createCompanionCallback: ({
+            required int listId,
+            required int bookmarkId,
+            required int addedAt,
+            Value<int> rowid = const Value.absent(),
+          }) =>
+              BookmarkListItemsCompanion.insert(
+            listId: listId,
+            bookmarkId: bookmarkId,
+            addedAt: addedAt,
+            rowid: rowid,
+          ),
+          withReferenceMapper: (p0) => p0
+              .map((e) => (
+                    e.readTable<$BookmarkListItemsTable, BookmarkListItem>(
+                        table),
+                    BaseReferences<_$AppDatabase, $BookmarkListItemsTable,
+                        BookmarkListItem>(db, table, e)
+                  ))
+              .toList(),
+          prefetchHooksCallback: null,
+        ));
+}
+
+typedef $$BookmarkListItemsTableProcessedTableManager = ProcessedTableManager<
+    _$AppDatabase,
+    $BookmarkListItemsTable,
+    BookmarkListItem,
+    $$BookmarkListItemsTableFilterComposer,
+    $$BookmarkListItemsTableOrderingComposer,
+    $$BookmarkListItemsTableAnnotationComposer,
+    $$BookmarkListItemsTableCreateCompanionBuilder,
+    $$BookmarkListItemsTableUpdateCompanionBuilder,
+    (
+      BookmarkListItem,
+      BaseReferences<_$AppDatabase, $BookmarkListItemsTable, BookmarkListItem>
+    ),
+    BookmarkListItem,
+    PrefetchHooks Function()>;
+typedef $$SettingsSyncStatesTableCreateCompanionBuilder
+    = SettingsSyncStatesCompanion Function({
+  required String sessionAddress,
+  required String state,
+  Value<int> rowid,
+});
+typedef $$SettingsSyncStatesTableUpdateCompanionBuilder
+    = SettingsSyncStatesCompanion Function({
+  Value<String> sessionAddress,
+  Value<String> state,
+  Value<int> rowid,
+});
+
+class $$SettingsSyncStatesTableFilterComposer
+    extends Composer<_$AppDatabase, $SettingsSyncStatesTable> {
+  $$SettingsSyncStatesTableFilterComposer({
+    required super.$db,
+    required super.$table,
+    super.joinBuilder,
+    super.$addJoinBuilderToRootComposer,
+    super.$removeJoinBuilderFromRootComposer,
+  });
+  ColumnFilters<String> get sessionAddress => $composableBuilder(
+      column: $table.sessionAddress,
+      builder: (column) => ColumnFilters(column));
+
+  ColumnFilters<String> get state => $composableBuilder(
+      column: $table.state, builder: (column) => ColumnFilters(column));
+}
+
+class $$SettingsSyncStatesTableOrderingComposer
+    extends Composer<_$AppDatabase, $SettingsSyncStatesTable> {
+  $$SettingsSyncStatesTableOrderingComposer({
+    required super.$db,
+    required super.$table,
+    super.joinBuilder,
+    super.$addJoinBuilderToRootComposer,
+    super.$removeJoinBuilderFromRootComposer,
+  });
+  ColumnOrderings<String> get sessionAddress => $composableBuilder(
+      column: $table.sessionAddress,
+      builder: (column) => ColumnOrderings(column));
+
+  ColumnOrderings<String> get state => $composableBuilder(
+      column: $table.state, builder: (column) => ColumnOrderings(column));
+}
+
+class $$SettingsSyncStatesTableAnnotationComposer
+    extends Composer<_$AppDatabase, $SettingsSyncStatesTable> {
+  $$SettingsSyncStatesTableAnnotationComposer({
+    required super.$db,
+    required super.$table,
+    super.joinBuilder,
+    super.$addJoinBuilderToRootComposer,
+    super.$removeJoinBuilderFromRootComposer,
+  });
+  GeneratedColumn<String> get sessionAddress => $composableBuilder(
+      column: $table.sessionAddress, builder: (column) => column);
+
+  GeneratedColumn<String> get state =>
+      $composableBuilder(column: $table.state, builder: (column) => column);
+}
+
+class $$SettingsSyncStatesTableTableManager extends RootTableManager<
+    _$AppDatabase,
+    $SettingsSyncStatesTable,
+    SettingsSyncState,
+    $$SettingsSyncStatesTableFilterComposer,
+    $$SettingsSyncStatesTableOrderingComposer,
+    $$SettingsSyncStatesTableAnnotationComposer,
+    $$SettingsSyncStatesTableCreateCompanionBuilder,
+    $$SettingsSyncStatesTableUpdateCompanionBuilder,
+    (
+      SettingsSyncState,
+      BaseReferences<_$AppDatabase, $SettingsSyncStatesTable, SettingsSyncState>
+    ),
+    SettingsSyncState,
+    PrefetchHooks Function()> {
+  $$SettingsSyncStatesTableTableManager(
+      _$AppDatabase db, $SettingsSyncStatesTable table)
+      : super(TableManagerState(
+          db: db,
+          table: table,
+          createFilteringComposer: () =>
+              $$SettingsSyncStatesTableFilterComposer($db: db, $table: table),
+          createOrderingComposer: () =>
+              $$SettingsSyncStatesTableOrderingComposer($db: db, $table: table),
+          createComputedFieldComposer: () =>
+              $$SettingsSyncStatesTableAnnotationComposer(
+                  $db: db, $table: table),
+          updateCompanionCallback: ({
+            Value<String> sessionAddress = const Value.absent(),
+            Value<String> state = const Value.absent(),
+            Value<int> rowid = const Value.absent(),
+          }) =>
+              SettingsSyncStatesCompanion(
+            sessionAddress: sessionAddress,
+            state: state,
+            rowid: rowid,
+          ),
+          createCompanionCallback: ({
+            required String sessionAddress,
+            required String state,
+            Value<int> rowid = const Value.absent(),
+          }) =>
+              SettingsSyncStatesCompanion.insert(
+            sessionAddress: sessionAddress,
+            state: state,
+            rowid: rowid,
+          ),
+          withReferenceMapper: (p0) => p0
+              .map((e) => (
+                    e.readTable<$SettingsSyncStatesTable, SettingsSyncState>(
+                        table),
+                    BaseReferences<_$AppDatabase, $SettingsSyncStatesTable,
+                        SettingsSyncState>(db, table, e)
+                  ))
+              .toList(),
+          prefetchHooksCallback: null,
+        ));
+}
+
+typedef $$SettingsSyncStatesTableProcessedTableManager = ProcessedTableManager<
+    _$AppDatabase,
+    $SettingsSyncStatesTable,
+    SettingsSyncState,
+    $$SettingsSyncStatesTableFilterComposer,
+    $$SettingsSyncStatesTableOrderingComposer,
+    $$SettingsSyncStatesTableAnnotationComposer,
+    $$SettingsSyncStatesTableCreateCompanionBuilder,
+    $$SettingsSyncStatesTableUpdateCompanionBuilder,
+    (
+      SettingsSyncState,
+      BaseReferences<_$AppDatabase, $SettingsSyncStatesTable, SettingsSyncState>
+    ),
+    SettingsSyncState,
     PrefetchHooks Function()>;
 typedef $$ActivityEventsTableCreateCompanionBuilder = ActivityEventsCompanion
     Function({
@@ -13303,7 +14702,11 @@ class $$ActivityEventsTableTableManager extends RootTableManager<
             sessionAddress: sessionAddress,
           ),
           withReferenceMapper: (p0) => p0
-              .map((e) => (e.readTable(table), BaseReferences(db, table, e)))
+              .map((e) => (
+                    e.readTable<$ActivityEventsTable, ActivityEventRow>(table),
+                    BaseReferences<_$AppDatabase, $ActivityEventsTable,
+                        ActivityEventRow>(db, table, e)
+                  ))
               .toList(),
           prefetchHooksCallback: null,
         ));
@@ -13517,7 +14920,11 @@ class $$SavedStickersTableTableManager extends RootTableManager<
             savedAt: savedAt,
           ),
           withReferenceMapper: (p0) => p0
-              .map((e) => (e.readTable(table), BaseReferences(db, table, e)))
+              .map((e) => (
+                    e.readTable<$SavedStickersTable, SavedStickerRow>(table),
+                    BaseReferences<_$AppDatabase, $SavedStickersTable,
+                        SavedStickerRow>(db, table, e)
+                  ))
               .toList(),
           prefetchHooksCallback: null,
         ));
@@ -13732,7 +15139,11 @@ class $$ConnectedSitesTableTableManager extends RootTableManager<
             activeKey: activeKey,
           ),
           withReferenceMapper: (p0) => p0
-              .map((e) => (e.readTable(table), BaseReferences(db, table, e)))
+              .map((e) => (
+                    e.readTable<$ConnectedSitesTable, ConnectedSite>(table),
+                    BaseReferences<_$AppDatabase, $ConnectedSitesTable,
+                        ConnectedSite>(db, table, e)
+                  ))
               .toList(),
           prefetchHooksCallback: null,
         ));
@@ -13776,8 +15187,7 @@ final class $$FollowedAccountsTableReferences extends BaseReferences<
       super.$_db, super.$_table, super.$_typedResult);
 
   static $FeedListsTable _listIdTable(_$AppDatabase db) =>
-      db.feedLists.createAlias(
-          $_aliasNameGenerator(db.followedAccounts.listId, db.feedLists.id));
+      db.feedLists.createAlias('followed_accounts__list_id__feed_lists__id');
 
   $$FeedListsTableProcessedTableManager get listId {
     final $_column = $_itemColumn<int>('list_id')!;
@@ -13974,7 +15384,7 @@ class $$FollowedAccountsTableTableManager extends RootTableManager<
           ),
           withReferenceMapper: (p0) => p0
               .map((e) => (
-                    e.readTable(table),
+                    e.readTable<$FollowedAccountsTable, FollowedAccount>(table),
                     $$FollowedAccountsTableReferences(db, table, e)
                   ))
               .toList(),
@@ -14053,8 +15463,7 @@ final class $$MutedChannelsTableReferences
       super.$_db, super.$_table, super.$_typedResult);
 
   static $FeedListsTable _listIdTable(_$AppDatabase db) =>
-      db.feedLists.createAlias(
-          $_aliasNameGenerator(db.mutedChannels.listId, db.feedLists.id));
+      db.feedLists.createAlias('muted_channels__list_id__feed_lists__id');
 
   $$FeedListsTableProcessedTableManager get listId {
     final $_column = $_itemColumn<int>('list_id')!;
@@ -14263,7 +15672,7 @@ class $$MutedChannelsTableTableManager extends RootTableManager<
           ),
           withReferenceMapper: (p0) => p0
               .map((e) => (
-                    e.readTable(table),
+                    e.readTable<$MutedChannelsTable, MutedChannel>(table),
                     $$MutedChannelsTableReferences(db, table, e)
                   ))
               .toList(),
@@ -14474,7 +15883,12 @@ class $$ChannelSigninPrefsTableTableManager extends RootTableManager<
             rowid: rowid,
           ),
           withReferenceMapper: (p0) => p0
-              .map((e) => (e.readTable(table), BaseReferences(db, table, e)))
+              .map((e) => (
+                    e.readTable<$ChannelSigninPrefsTable, ChannelSigninPref>(
+                        table),
+                    BaseReferences<_$AppDatabase, $ChannelSigninPrefsTable,
+                        ChannelSigninPref>(db, table, e)
+                  ))
               .toList(),
           prefetchHooksCallback: null,
         ));
@@ -14749,7 +16163,12 @@ class $$WalletTransfersTableTableManager extends RootTableManager<
             timestamp: timestamp,
           ),
           withReferenceMapper: (p0) => p0
-              .map((e) => (e.readTable(table), BaseReferences(db, table, e)))
+              .map((e) => (
+                    e.readTable<$WalletTransfersTable, WalletTransferRow>(
+                        table),
+                    BaseReferences<_$AppDatabase, $WalletTransfersTable,
+                        WalletTransferRow>(db, table, e)
+                  ))
               .toList(),
           prefetchHooksCallback: null,
         ));
@@ -14798,6 +16217,12 @@ class $AppDatabaseManager {
       $$BookmarkedAppsTableTableManager(_db, _db.bookmarkedApps);
   $$BookmarkedPostsTableTableManager get bookmarkedPosts =>
       $$BookmarkedPostsTableTableManager(_db, _db.bookmarkedPosts);
+  $$BookmarkListsTableTableManager get bookmarkLists =>
+      $$BookmarkListsTableTableManager(_db, _db.bookmarkLists);
+  $$BookmarkListItemsTableTableManager get bookmarkListItems =>
+      $$BookmarkListItemsTableTableManager(_db, _db.bookmarkListItems);
+  $$SettingsSyncStatesTableTableManager get settingsSyncStates =>
+      $$SettingsSyncStatesTableTableManager(_db, _db.settingsSyncStates);
   $$ActivityEventsTableTableManager get activityEvents =>
       $$ActivityEventsTableTableManager(_db, _db.activityEvents);
   $$SavedStickersTableTableManager get savedStickers =>

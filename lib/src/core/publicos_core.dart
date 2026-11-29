@@ -10,6 +10,7 @@ import 'package:publicos_core/src/core/extensions/publicos_accounts.dart';
 import 'package:publicos_core/src/core/extensions/publicos_channels.dart';
 import 'package:publicos_core/src/core/extensions/publicos_conversations.dart';
 import 'package:publicos_core/src/core/extensions/publicos_keychain.dart';
+import 'package:publicos_core/src/core/extensions/publicos_settings.dart';
 import 'package:publicos_core/src/core/extensions/publicos_database.dart';
 import 'package:publicos_core/src/core/extensions/publicos_ssp.dart';
 import 'package:publicos_core/src/core/extensions/publicos_treasury.dart';
@@ -23,7 +24,9 @@ import 'package:xmtp_plugin/codecs.dart';
 import 'package:xmtp_plugin/xmtp_plugin.dart';
 import 'package:http/http.dart';
 import 'dart:async';
-import 'dart:io' show Platform;
+import 'dart:io' show Platform, Directory, File, FileMode;
+import 'dart:isolate' show Isolate;
+import 'dart:ui' show PlatformDispatcher;
 import 'dart:math';
 import 'dart:typed_data';
 import 'dart:convert'; // For utf8, base64Encode, base64Decode
@@ -201,10 +204,106 @@ class PublicOS {
   /// Whether the app is currently in the foreground (set by client lifecycle)
   static bool _isForeground = false;
   static bool get isForeground => _isForeground;
+  /// "The app is open" is a time, not a yes/no: while it is on screen the app
+  /// stamps the clock every minute, and a background job counts it as open
+  /// only when the stamp is younger than [foregroundTtl]. A "closed" save can
+  /// not be trusted: on a swipe-away the process dies before it lands, and
+  /// the old yes/no flag stayed "open" with no app running.
+  static const foregroundTtl = Duration(minutes: 2);
+  static const _fgStampKey = 'app_in_foreground_at';
+  static Timer? _fgBeat;
+
+  /// For the background jobs (their isolate has none of the app's memory):
+  /// is the app open now, by the stored stamp?
+  static bool foregroundStampFresh(SharedPreferences prefs) {
+    final at = prefs.getInt(_fgStampKey) ?? 0;
+    final age = DateTime.now().millisecondsSinceEpoch - at;
+    return at > 0 && age >= 0 && age < foregroundTtl.inMilliseconds;
+  }
+
+  static Future<void> _saveForegroundStamp(bool open) async {
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.setInt(
+        _fgStampKey, open ? DateTime.now().millisecondsSinceEpoch : 0);
+  }
+
   static Future<void> setForeground(bool value) async {
     _isForeground = value;
-    final prefs = await SharedPreferences.getInstance();
-    await prefs.setBool('app_in_foreground', value);
+    _fgBeat?.cancel();
+    _fgBeat = null;
+    if (value) {
+      _fgBeat = Timer.periodic(const Duration(minutes: 1), (_) {
+        _saveForegroundStamp(true).catchError((Object e) {
+          fgTrail('beat FAILED: $e');
+          Log.e('FGFLAG', 'beat FAILED ${_fgWho()}: $e');
+        });
+      });
+    }
+    fgTrail('setForeground($value) begin');
+    try {
+      await _saveForegroundStamp(value);
+      fgTrail('setForeground($value) ok');
+      Log.i('FGFLAG', 'set $value ok ${_fgWho()}');
+    } catch (e, st) {
+      fgTrail('setForeground($value) FAILED: $e');
+      Log.e('FGFLAG',
+          'set $value FAILED ${_fgWho()}: $e\n$st\n--- trail ---\n${fgTrailTail()}');
+      // The same write a second later tells the two causes apart: it passes
+      // when the plugin was only late, and fails again when this isolate
+      // holds a link to an engine that is gone.
+      await Future<void>.delayed(const Duration(seconds: 1));
+      try {
+        await _saveForegroundStamp(value);
+        fgTrail('setForeground($value) retry ok');
+        Log.e('FGFLAG', 'retry after 1 s: OK (the plugin was late)');
+      } catch (e2) {
+        fgTrail('setForeground($value) retry FAILED: $e2');
+        Log.e('FGFLAG', 'retry after 1 s: FAILED AGAIN (dead link): $e2');
+      }
+    }
+  }
+
+  /// Which isolate and engine is speaking, for the FGFLAG marks.
+  static String _fgWho() {
+    int? engine;
+    try {
+      engine = PlatformDispatcher.instance.engineId;
+    } catch (_) {}
+    return 'isolate=${Isolate.current.debugName} engine=$engine';
+  }
+
+  static File get _fgTrailFile =>
+      File('${Directory.systemTemp.path}/fgflag_trail.log');
+
+  /// One line in a small file every isolate of the app can write (the in-app
+  /// log lives in memory, one per isolate, so a background engine's lines
+  /// never reach the exported log). Plain file, no plugin: the plugin is the
+  /// suspect.
+  static void fgTrail(String what) {
+    try {
+      final f = _fgTrailFile;
+      if (f.existsSync() && f.lengthSync() > 64 * 1024) {
+        final lines = f.readAsLinesSync();
+        f.writeAsStringSync(
+            '${lines.skip(lines.length ~/ 2).join('\n')}\n',
+            flush: true);
+      }
+      f.writeAsStringSync(
+        '${DateTime.now().toIso8601String()} ${_fgWho()} $what\n',
+        mode: FileMode.append,
+        flush: true,
+      );
+    } catch (_) {}
+  }
+
+  /// The last lines of the trail, newest last.
+  static String fgTrailTail([int lines = 40]) {
+    try {
+      final all = _fgTrailFile.readAsLinesSync();
+      return all.skip(all.length > lines ? all.length - lines : 0).join('\n');
+    } catch (e) {
+      return '(no trail: $e)';
+    }
   }
 
   /// Pending deep link for cold start navigation (handled by Explorer)
@@ -1096,7 +1195,7 @@ class PublicOS {
       );
 
       final initialized = await notificationsPlugin!.initialize(
-        initSettings,
+        settings: initSettings,
         onDidReceiveNotificationResponse: _onNotificationTapped,
       );
 
@@ -1258,20 +1357,34 @@ class PublicOS {
   ///
   /// Shared by both consumers: [executeBackgroundSync] (the Workmanager sweep)
   /// and `firebasePushBackgroundHandler` (the FCM data-push direct-decrypt
-  /// path). Does NOT do the `app_in_foreground` skip — that's sweep-only policy
+  /// path). Does NOT do the app-is-open skip — that's sweep-only policy
   /// and lives in [executeBackgroundSync].
   ///
   /// **One client per isolate.** The FCM background isolate lives
-  /// as long as the app process; building a fresh `XmtpPlugin`
-  /// client + `AppDatabase` on every push without closing the previous pair
-  /// would put N+1 libxmtp clients on one SQLCipher
-  /// file next to the main isolate's live client (`database is locked`
-  /// errors and very slow renders). So the
+  /// as long as the app process, and this used to build a fresh `XmtpPlugin`
+  /// client + `AppDatabase` on every push without closing the previous pair:
+  /// N pushes to a cached phone meant N+1 libxmtp clients on one SQLCipher
+  /// file next to the main isolate's live client, `database is locked` ×10
+  /// and 74 s renders. Now the
   /// handles built here are kept in [_bgReady] and returned again while the
   /// isolate lives; an account or key-label change closes them and rebuilds.
   /// The sweep clears the cache after closing its database (its isolate is
   /// one-shot), so only the push isolate ever reuses.
-  static Future<BgIsolateHandles?> ensureBackgroundIsolateReady() async {
+  ///
+  /// **One build at a time.** The cache above holds the finished handles, so
+  /// two pushes arriving in the same instant both used to find it empty and
+  /// each build a client + database. A call made while a build is running now
+  /// gets that same build; the slot is cleared when it ends, so a later call
+  /// goes through the cache check again and a failed build is retried.
+  static Future<BgIsolateHandles?> ensureBackgroundIsolateReady() {
+    return _bgInFlight ??=
+        _buildBackgroundIsolate().whenComplete(() => _bgInFlight = null);
+  }
+
+  /// The [ensureBackgroundIsolateReady] call that is running now, if any.
+  static Future<BgIsolateHandles?>? _bgInFlight;
+
+  static Future<BgIsolateHandles?> _buildBackgroundIsolate() async {
     WidgetsFlutterBinding.ensureInitialized();
     const secureStorage = FlutterSecureStorage();
 
@@ -1358,7 +1471,7 @@ class PublicOS {
       iOS: darwinSettings,
       macOS: darwinSettings,
     );
-    await notifications.initialize(initSettings);
+    await notifications.initialize(settings: initSettings);
 
     // Wire the statics so the foreground-style render path finds them in this
     // isolate (bg isolate has its own copy of static state).
@@ -1427,7 +1540,7 @@ class PublicOS {
       WidgetsFlutterBinding.ensureInitialized();
 
       // Skip if app is in the foreground — the live stream handles messages
-      if (prefs.getBool('app_in_foreground') == true) {
+      if (foregroundStampFresh(prefs)) {
         logDebug('App is in foreground, skipping background sync');
         await prefs.setString(bgDebugLogKey, debugLog.join('\n'));
         return true;
@@ -1567,6 +1680,7 @@ class PublicOS {
   static Future<void> reset() async {
     Log.i('Core', 'Resetting core state');
     try {
+      PublicOSSettings.stopSettingsSync();
       isAuthenticated = false;
       isInitialized = false;
       myPublicosAddress = null;

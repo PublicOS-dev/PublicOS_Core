@@ -8,7 +8,7 @@ import 'package:publicos_core/src/utils/log.dart';
 import 'package:wallet/wallet.dart' show EthereumAddress;
 
 /// What the user still has to sign on their server, signed once after the app
-/// connects. One isolated block on purpose:
+/// connects (2026-11). One isolated block on purpose:
 ///
 ///  * **Channels (stays):** the owner's claim on each of their channels, when
 ///    the server holds none or one older than 30 days. This is how a claim is

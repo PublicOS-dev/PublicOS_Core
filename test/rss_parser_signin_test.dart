@@ -1,5 +1,4 @@
-/// `RssParser.fetchFeed` under the per-channel sign-in:
-/// no session cache, no silent signed
+/// `RssParser.fetchFeed` under the redesigned sign-in: no session cache, no silent signed
 /// retry, the 401 challenge is a SIGNAL that seeds the row and surfaces typed,
 /// and every 403 carries the channel object. And under the PublicOS Feed:
 /// a channel URL is read as its document at `/feed`,

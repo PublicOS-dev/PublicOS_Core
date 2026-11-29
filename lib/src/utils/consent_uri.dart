@@ -2,6 +2,7 @@
 // `publicos-claim:<base64url-cbor>` URI for QR transfer between the new
 // device (signer) and the sponsor (submitter).
 //
+//
 // Payload (5-field CBOR map, single-char keys to keep the QR small):
 //   k (uint8)        — kind: 0 = new-account, 1 = add-session
 //   n (bytes20)      — newSession address (the consenting key)

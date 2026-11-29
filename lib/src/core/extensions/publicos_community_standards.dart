@@ -453,7 +453,7 @@ extension PublicOSCommunityStandards on PublicOS {
   /// [flagger]'s latest flag on this target, open or closed; null when they
   /// never flagged it. One OPEN flag per person per target; after it closes,
   /// a new one only once [reflagCooldown] has passed since it was filed
-  /// (see [canFlagAgainAt]).
+  /// — see [canFlagAgainAt].
   static Future<Flag?> getFlagBy(EthereumAddress flagger, EthereumAddress owner, Uint8List target) async {
     final id = await PublicOSBsp.flagRegistryMemoryContract
         .lastFlagId((flagger: flagger, owner: owner, target: target));
@@ -638,7 +638,7 @@ extension PublicOSCommunityStandards on PublicOS {
   ///
   /// The letter (JSON: v, type, host, about, text, from, sentAt) is sealed
   /// with ECIES to the host's notice key; only the host's operator can open
-  /// it. Then:
+  /// it. Then, per the spec:
   ///  - ordinary kinds: `fileNotice(host, keccak256(salt ‖ ciphertext))` on
   ///    chain, POST the letter to `/api/notices`, check the signed receipt
   ///    recovers to the notice key, and post it with `pushUpdate`;

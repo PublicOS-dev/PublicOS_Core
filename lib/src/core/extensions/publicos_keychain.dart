@@ -1275,7 +1275,8 @@ extension PublicOSKeychain on PublicOS {
   ///
   /// Answers without loading a client and without registering anything: the
   /// plugin's [XmtpPlugin.staticCanMessage] asks from a throwaway
-  /// unregistered client (no signature, no installation spent).
+  /// unregistered client (no signature, no installation spent — pinned live on
+  /// Windows + Android).
   ///
   /// Exists so the activation gate only offers "restore a backup" when there
   /// IS an inbox to restore — a key generated seconds ago has nothing to

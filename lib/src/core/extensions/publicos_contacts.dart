@@ -2829,10 +2829,10 @@ extension PublicOSContacts on PublicOS {
   }
 
   /// Public IPFS path gateways, in the order they are tried. ipfs.io and the
-  /// rest of the Shipyard family (dweb.link, w3s.link, nftstorage.link) no
-  /// longer serve path requests (429 "service worker gateway only").
-  /// Ordered by measured response time: filebase ~0.3 s, pinata ~5 s, then
-  /// 4everland, last because it stopped answering (its 301
+  /// rest of the Shipyard family (dweb.link, w3s.link, nftstorage.link) stopped
+  /// serving path requests in 2026-10 (429 "service worker gateway only").
+  /// Order follows a probe: filebase ~0.3 s, pinata ~5 s, then
+  /// 4everland, moved last because it stopped answering (its 301
   /// to the subdomain times out); kept in case it comes back.
   static const List<String> ipfsGateways = [
     'https://ipfs.filebase.io/ipfs/',
@@ -3516,7 +3516,8 @@ extension PublicOSContacts on PublicOS {
     }
   }
 
-  /// Delete EVERY record of the signed-in account.
+  /// Delete EVERY record of the signed-in account (live
+  /// since the genesis).
   /// Calls `RecordManager.clearAllRecords(me, 50)`
   /// pass after pass until the account holds no records, or a pass removes
   /// nothing (what is left is system-reserved keys, which the contract skips).

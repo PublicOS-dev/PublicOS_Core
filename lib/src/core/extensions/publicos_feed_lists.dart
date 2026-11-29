@@ -313,6 +313,7 @@ extension PublicOSFeedLists on PublicOS {
         createdAt: currentList.createdAt,
         updatedAt: now,
         isSingle: currentList.isSingle,
+        syncId: currentList.syncId,
       );
 
       final updated = await PublicOS.database.updateList(updatedList);
@@ -691,9 +692,7 @@ extension PublicOSFeedLists on PublicOS {
       );
       Log.i(_tag,
           '[FeedDiag] cached row parsed url=${row.feedUrl} posts=${parsed.posts.length} v1=${parsed.isFeedV1} parseError=${parsed.parseError}');
-      // A body this reader cannot read (written by an older one: kept, the
-      // parse error would sit where the feed's description goes, over
-      // "No posts yet", and every 304 would keep it there)
+      // A body this reader cannot read (written by an older one)
       // is no cache at all. The refresh behind it fetches the body anew.
       if (parsed.isParseError) {
         Log.w(_tag,
@@ -956,8 +955,7 @@ extension PublicOSFeedLists on PublicOS {
         } catch (e) {
           Log.e(_tag, 'Feed refresh failed ${feed.feedUrl}: $e');
           final msg = e.toString();
-          // A REFUSAL is never transient: with the 401 filed as a blip,
-          // the stale signed body would stay on screen after "Deny".
+          // A REFUSAL is never transient.
           final locked = isFeedRefusal(e);
 
           if (locked) {
@@ -983,8 +981,8 @@ extension PublicOSFeedLists on PublicOS {
           }
 
           // GONE is not transient either: the channel no longer exists, so in
-          // a merged list it simply drops out
-          // — its cached posts must not linger as if it were live.
+          // a merged list it simply drops out — its cached posts must not linger
+          // as if it were live.
           if (e is FeedGoneException) {
             return (
               url: feed.feedUrl,
@@ -1325,9 +1323,7 @@ extension PublicOSFeedLists on PublicOS {
         // survives a cold start, then hand the TYPED exception up — the
         // single-feed surface renders the right lock from it (the object
         // on a FeedGateException, the ask/lock on a FeedSigninRequired).
-        // Returning `lockedFeedUrls` here would erase the code, and a 401
-        // after "Deny" filed as a blip would leave the stale SIGNED body
-        // on screen.
+        // Returning `lockedFeedUrls` here used to erase the code.
         await PublicOS.database.upsertCachedFeed(db.FeedCacheCompanion.insert(
           feedUrl: feedUrl,
           sessionAddress: scope,
@@ -1491,7 +1487,7 @@ extension PublicOSFeedLists on PublicOS {
     // (AppStateNotifier.currentMyContact.publicosAddress) while
     // `PublicOS.sessionBlockchainAddress` is the session EOA — two different
     // addresses. Resolving the scope here instead of reading the row's own
-    // value would make every write-back a silent 0-row UPDATE.
+    // value made every write-back a silent 0-row UPDATE.
     final sessionAddr = row.sessionAddress;
 
     Post stored;
@@ -1592,6 +1588,140 @@ extension PublicOSFeedLists on PublicOS {
           'code=$code msg=${resp.error?['message']}');
     }
     return null;
+  }
+
+  // ==========================================================================
+  // BOOKMARK LISTS
+  //
+  // A bookmark is one stored post (`BookmarkedPosts`, as before). A bookmark
+  // list is a named place it is saved to, managed like a reading list (name,
+  // emoji). A bookmark can be in several lists and is deleted when it leaves
+  // its last one. Every session has a default list, made on first use.
+  // ==========================================================================
+
+  /// The default bookmark list's name and emoji, used when it is first made.
+  /// A host may set [defaultBookmarkListName] before the first call to show
+  /// its own language (Spanish: "Guardados").
+  static String defaultBookmarkListName = 'Saved';
+  static String defaultBookmarkListIcon = '\u{1F516}';
+
+  /// The session's bookmark lists, the default list first. Creates the
+  /// default list when the session has none, and puts into it any bookmark
+  /// that is in no list yet.
+  static Future<List<db.BookmarkList>> getBookmarkLists() async {
+    final session = PublicOS.sessionBlockchainAddress;
+    if (session == null) return [];
+    try {
+      await PublicOS.database.ensureDefaultBookmarkList(session,
+          name: defaultBookmarkListName, icon: defaultBookmarkListIcon);
+      return await PublicOS.database.getBookmarkLists(session);
+    } catch (e) {
+      Log.e(_tag, 'getBookmarkLists error: $e');
+      return [];
+    }
+  }
+
+  /// How many bookmarks each list holds: {list id: count}.
+  static Future<Map<int, int>> getBookmarkListCounts() async {
+    final session = PublicOS.sessionBlockchainAddress;
+    if (session == null) return {};
+    try {
+      return await PublicOS.database.getBookmarkListCounts(session);
+    } catch (e) {
+      Log.e(_tag, 'getBookmarkListCounts error: $e');
+      return {};
+    }
+  }
+
+  /// Create a bookmark list.
+  static Future<db.BookmarkList?> createBookmarkList(String name,
+      {String? icon}) async {
+    final session = PublicOS.sessionBlockchainAddress;
+    if (session == null) return null;
+    try {
+      return await PublicOS.database
+          .insertBookmarkList(sessionAddr: session, name: name, icon: icon);
+    } catch (e) {
+      Log.e(_tag, 'createBookmarkList error: $e');
+      return null;
+    }
+  }
+
+  /// Rename a bookmark list and/or change its emoji.
+  static Future<bool> updateBookmarkList(int listId,
+      {String? name, String? icon}) async {
+    if (PublicOS.sessionBlockchainAddress == null) return false;
+    try {
+      return await PublicOS.database
+              .updateBookmarkList(listId, name: name, icon: icon) >
+          0;
+    } catch (e) {
+      Log.e(_tag, 'updateBookmarkList error: $e');
+      return false;
+    }
+  }
+
+  /// Delete a bookmark list. Bookmarks that were only in it go with it. The
+  /// session's last list is not deleted: there is always one to save to.
+  static Future<bool> deleteBookmarkList(int listId) async {
+    final session = PublicOS.sessionBlockchainAddress;
+    if (session == null) return false;
+    try {
+      final lists = await PublicOS.database.getBookmarkLists(session);
+      if (lists.length <= 1 || !lists.any((l) => l.id == listId)) return false;
+      return await PublicOS.database.deleteBookmarkList(listId) > 0;
+    } catch (e) {
+      Log.e(_tag, 'deleteBookmarkList error: $e');
+      return false;
+    }
+  }
+
+  /// The bookmarks in one list, newest first.
+  static Future<List<db.BookmarkedPost>> getBookmarkedPostsInList(
+      int listId) async {
+    if (PublicOS.sessionBlockchainAddress == null) return [];
+    try {
+      return await PublicOS.database.getBookmarkedPostsInList(listId);
+    } catch (e) {
+      Log.e(_tag, 'getBookmarkedPostsInList error: $e');
+      return [];
+    }
+  }
+
+  /// The ids of the lists the post is saved in (empty = not bookmarked).
+  static Future<Set<int>> getBookmarkListIdsForPost(String postUid,
+      {String? feedUrl}) async {
+    final session = PublicOS.sessionBlockchainAddress;
+    if (session == null) return {};
+    try {
+      final row =
+          await PublicOS.database.getBookmarkedPost(postUid, feedUrl, session);
+      if (row == null) return {};
+      return await PublicOS.database.getListIdsForBookmark(row.id);
+    } catch (e) {
+      Log.e(_tag, 'getBookmarkListIdsForPost error: $e');
+      return {};
+    }
+  }
+
+  /// Save a post into exactly the lists in [listIds]: the one call behind the
+  /// add-to-list sheet. [companion] is the post's stored copy, as for
+  /// [upsertBookmarkedPost]; it is written only when the post is not
+  /// bookmarked yet (an existing copy and its refresh state are kept). An
+  /// empty [listIds] removes the bookmark. Returns false on an error.
+  static Future<bool> setBookmarkLists(
+    db.BookmarkedPostsCompanion companion,
+    Set<int> listIds,
+  ) async {
+    final session = PublicOS.sessionBlockchainAddress;
+    if (session == null) return false;
+    try {
+      await PublicOS.database.setBookmarkLists(companion, listIds, session);
+      return true;
+    } catch (e) {
+      Log.e(_tag, 'setBookmarkLists error: $e');
+      return false;
+    }
   }
 
   /// Check if a post is bookmarked.

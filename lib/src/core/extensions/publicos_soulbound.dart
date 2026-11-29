@@ -35,6 +35,8 @@ extension PublicOSSoulbound on PublicOS {
   /// still answer with plausible art keyed on the
   /// wrong holder, so a stale pin **succeeds and lies**.
   ///
+  /// Deployed at block 708,048.
+  ///
   /// The tell for a stale pin is the **`mint` selector**, not `ownerOf`: the
   /// live contract has `mint()` (`1249c58b`) and no `mint(address)`. Every
   /// superseded deploy has the reverse.

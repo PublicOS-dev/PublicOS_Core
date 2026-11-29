@@ -1,6 +1,6 @@
 /// The upgrade ladder must be replay-safe and atomic.
 ///
-/// The case this guards (a v9 install upgrading): `m.createTable` builds
+/// `m.createTable` builds
 /// a table from its CURRENT definition, so a DB that ran v22 in the same
 /// ladder already carried `connected_sites.active_key`, and v30's bare
 /// `addColumn` threw "duplicate column name". Drift runs `onUpgrade` with no

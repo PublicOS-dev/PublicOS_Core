@@ -59,7 +59,7 @@ void main() {
     }
 
     /// A cheap proposal by [proposer]: set a profile record on the org.
-    /// (Proposer cap: one not-yet-passed proposal per member, so proposers rotate.)
+    /// (One not-yet-passed proposal per member, so proposers rotate.)
     Future<ActiveVoteInfo> propose(String org, String key, {String proposer = 'jmsl'}) async {
       await as(proposer);
       final before = (await PublicOSGovernance.getOpenVotes(org)).map((v) => v.proposalId).toSet();

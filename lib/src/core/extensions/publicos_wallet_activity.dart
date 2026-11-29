@@ -221,12 +221,36 @@ extension PublicOSWalletActivity on PublicOS {
           '($lo-$hi, ${wallets.length} wallets)',
         );
       }
+      // The same window also feeds each wallet's stored history (the Wallet
+      // tab's ledger), so a visit there asks the chain nothing. Never throws,
+      // and never holds the cursor back.
+      await PublicOSWallets.feedTransferHistory(
+        chainId: chainId,
+        wallets: wallets,
+        transfers: [for (final e in events) _asTransfer(e)],
+        fromBlock: lo,
+        toBlock: hi,
+        reachesHead: hi == head,
+      );
       // insertOrIgnore on {txHash, logIndex, sessionAddress} is the backstop if
       // a boundary block is re-seen.
       await _writeCursor(chainId, hi + 1);
     }
     return fresh;
   }
+
+  /// A transfer event back as the plain transfer it was decoded from (`actor`
+  /// is always `from`, `target` always `to`).
+  static TokenTransfer _asTransfer(ActivityEvent e) => TokenTransfer(
+        from: EthereumAddress.fromHex(e.actor),
+        to: EthereumAddress.fromHex(e.target ?? e.actor),
+        rawAmount:
+            BigInt.tryParse('${e.data['rawAmount'] ?? ''}') ?? BigInt.zero,
+        blockNumber: e.blockNumber,
+        logIndex: e.logIndex,
+        txHash: e.txHash,
+        timestamp: DateTime.fromMillisecondsSinceEpoch(e.timestamp),
+      );
 
   // ---------------------------------------------------------------------------
   // Fetch — pure getLogs poll (no persistence). Exposed for tests / Phase B.
@@ -346,7 +370,176 @@ extension PublicOSWalletActivity on PublicOS {
       );
     }
 
+    // A burn says why. OX is burned only as a FEE (a domain, extra gas, a
+    // penalty, a subdomain), and the transaction that burns it carries the
+    // charging contract's own event. So a transfer to the zero address is
+    // stamped `burned` and, when the receipt says so, with the fee it paid;
+    // the same transaction's other outgoing leg (a domain payment also sends
+    // 2% to the citizen stipend) is stamped `feeShare` with the same fee. One
+    // receipt read per burning transaction, only when a fresh log holds one.
+    final burnTxs = <String>{
+      for (final e in byId.values)
+        if (e.eventType == ActivityEventType.transferOut &&
+            _isZero(EthereumAddress.fromHex(e.target ?? e.actor)))
+          e.txHash,
+    };
+    for (final tx in burnTxs) {
+      final fee = await feeOfTx(tx, client: client);
+      for (final e in byId.values) {
+        if (e.txHash != tx || e.eventType != ActivityEventType.transferOut) {
+          continue;
+        }
+        final isBurn = _isZero(EthereumAddress.fromHex(e.target ?? e.actor));
+        e.data[isBurn ? 'burned' : 'feeShare'] = true;
+        if (fee != null && fee['fee'] != null) e.data.addAll(fee);
+      }
+    }
+
+    // Money that arrives from nobody we can name may be a CLAIM: the account's
+    // earnings and citizen stipend, paid out of the pool by `Accumulator.claim`.
+    // The same receipt read says so (`income: claim`, with the two parts).
+    for (final e in byId.values) {
+      if (e.eventType != ActivityEventType.transferIn ||
+          e.data['counterpartyAccount'] != null ||
+          _isZero(EthereumAddress.fromHex(e.actor))) {
+        continue;
+      }
+      final why = await feeOfTx(e.txHash, client: client);
+      if (why != null && why['income'] != null) e.data.addAll(why);
+    }
+
     return byId.values.toList();
+  }
+
+  // ---------------------------------------------------------------------------
+  // Why a transaction burned money
+  // ---------------------------------------------------------------------------
+
+  // topic0 of the events the fee contracts emit beside a burn.
+  static const _domainPaidTopic =
+      '0xc47a44cb8c86b52cd49e87e8ec2e44f3006a34678e68d8f7ce6f3121714c827d';
+  static const _gasBoughtTopic =
+      '0xf1cd26f1e4a423ca727640760e8a749d54d71718c8b0c9f0b8c9f56e2661f896';
+  static const _subdomainBurnedTopic =
+      '0xc52824a8795f3a21343b91266371b1a77e88f4c79a2a4a56f1a390ba9e64cbfc';
+  static const _penaltyPaidTopic =
+      '0x4212d72824a7a1365316dd8af91b85f64803d87c717b98809c58791cb199c706';
+  static const _claimedTopic =
+      '0x6f9c9826be5976f3f82a3490c52a83328ce2ec7be9e62dcb39c26da5148d7c76';
+  static const _penaltyGarnishedTopic =
+      '0xbf0456fe67765f1dff7b00bd9f05d768ed7c9ad5ab190f134ce712946e949b74';
+
+  /// What [feeOfTx] names for money that ARRIVED: a claim from the pool.
+  static const incomeClaim = 'claim';
+
+  /// The fee kinds [feeOfTx] names. The client words them.
+  static const feeDomain = 'domain';
+  static const feeGas = 'gas';
+  static const feePenalty = 'penalty';
+  static const feeSubdomain = 'subdomain';
+
+  static final Map<String, Map<String, dynamic>?> _feeCache = {};
+
+  /// What the transaction [txHash] paid for, read from its receipt:
+  /// `{fee: <kind>}`, plus `feeAccount` (the account it was for), its
+  /// `feeAccountName` when it has one and, for a domain, `feeMonths`. Null when the receipt names no fee we know, or could
+  /// not be read: the caller then shows a burn without a reason.
+  ///
+  /// The kinds and the event each is read from:
+  ///   * [feeDomain] — `DomainPaid(payer, account, months, ...)` (the account
+  ///     may be someone else's, or an org: anyone can pay a domain);
+  ///   * [feeGas] — `GasBought(account, gas, oxBurned)`;
+  ///   * [feePenalty] — `PenaltyPaid` / `PenaltyGarnished(account, ...)`;
+  ///   * [feeSubdomain] — `SubdomainCreationBurned(topLevel, amount)`.
+  ///
+  /// It also answers for money that arrived by a claim: `{income: claim,
+  /// incomeEarnings, incomeStipend}` (raw amounts as text), from the pool's
+  /// `Claimed` event.
+  ///
+  /// Memoised per transaction for the life of the process (a receipt never
+  /// changes), so the Wallet tab's history can ask for every row it shows.
+  /// Never throws: the reason is decoration on a transfer that is a fact
+  /// without it.
+  static Future<Map<String, dynamic>?> feeOfTx(
+    String txHash, {
+    Web3Client? client,
+  }) async {
+    if (_feeCache.containsKey(txHash)) return _feeCache[txHash];
+    Map<String, dynamic>? fee;
+    try {
+      final receipt =
+          await (client ?? PublicOS.web3Client).getTransactionReceipt(txHash);
+      if (receipt == null) return null; // not mined yet: ask again later
+      String? topicAddress(String topic) {
+        final a = EthereumAddress.fromHex('0x${topic.substring(topic.length - 40)}');
+        return _isZero(a) ? null : a.eip55With0x;
+      }
+
+      for (final log in receipt.logs) {
+        final topics = <String>[for (final t in log.topics ?? const []) '${t ?? ''}'];
+        if (topics.isEmpty) continue;
+        final t0 = topics[0].toLowerCase();
+        // `Claimed(account, safe, net, directPart, stipendPart, garnished)`:
+        // not a fee but an income, answered by the same read.
+        if (t0 == _claimedTopic) {
+          final data = (log.data ?? '').replaceFirst('0x', '');
+          String word(int i) => data.length >= 64 * (i + 1)
+              ? (BigInt.tryParse(data.substring(64 * i, 64 * (i + 1)), radix: 16) ?? BigInt.zero).toString()
+              : '0';
+          fee = {
+            'income': incomeClaim,
+            'incomeEarnings': word(1),
+            'incomeStipend': word(2),
+          };
+          break;
+        }
+        if (t0 == _domainPaidTopic && topics.length >= 3) {
+          final data = (log.data ?? '').replaceFirst('0x', '');
+          final months = data.length >= 64
+              ? BigInt.tryParse(data.substring(0, 64), radix: 16)?.toInt()
+              : null;
+          fee = {
+            'fee': feeDomain,
+            if (topicAddress(topics[2]) != null)
+              'feeAccount': topicAddress(topics[2]),
+            if (months != null) 'feeMonths': months,
+          };
+          break;
+        }
+        final kind = t0 == _gasBoughtTopic
+            ? feeGas
+            : (t0 == _penaltyPaidTopic || t0 == _penaltyGarnishedTopic)
+                ? feePenalty
+                : t0 == _subdomainBurnedTopic
+                    ? feeSubdomain
+                    : null;
+        if (kind != null) {
+          fee = {
+            'fee': kind,
+            if (topics.length >= 2 && topicAddress(topics[1]) != null)
+              'feeAccount': topicAddress(topics[1]),
+          };
+          break;
+        }
+      }
+    } catch (e) {
+      Log.w(_tag, 'fee lookup failed for $txHash: $e');
+      return null; // not cached: a later ask may succeed
+    }
+    // The name of the account the fee was for, as it is now (one read, and
+    // only for a transaction that paid a fee). Without it the row would show an
+    // address: that account is rarely a stored contact (an org, a friend).
+    final feeAccount = fee?['feeAccount'] as String?;
+    if (fee != null && feeAccount != null) {
+      try {
+        final name = await PublicOSBsp.accountMemoryContract.getDisplayName(
+            (accountAddress: EthereumAddress.fromHex(feeAccount)));
+        if (name.trim().isNotEmpty) fee['feeAccountName'] = name.trim();
+      } catch (_) {/* the short address stands in */}
+    }
+    if (_feeCache.length > 500) _feeCache.clear();
+    _feeCache[txHash] = fee;
+    return fee;
   }
 
   /// Reverse-resolve a WALLET address to the PublicOS account that owns it, so

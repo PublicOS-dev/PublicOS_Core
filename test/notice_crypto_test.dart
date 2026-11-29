@@ -1,5 +1,4 @@
-// The reverse of pedia_crypto_test.dart:
-// Core ENCRYPTS an SSP notice letter to the host's notice_key and the
+// The reverse of pedia_crypto_test.dart: Core ENCRYPTS an SSP notice letter to the host's notice_key and the
 // host's Go side (go-ethereum ecies.Decrypt) opens it. Two checks:
 //
 //  1. Round trip in Dart: PediaCrypto.encrypt then PediaCrypto.decrypt.

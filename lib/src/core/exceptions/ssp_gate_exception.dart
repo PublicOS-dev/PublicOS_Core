@@ -4,6 +4,7 @@
 /// subscribed to *this* SSP, and (2) the subscription being paid through.
 /// Failures land here with a stable [code] so the client can route the user
 /// to the right Treasury action without string-matching the message.
+///
 class SSPGateException implements Exception {
   /// One of: `SSP_NOT_SUBSCRIBED`, `SSP_WRONG`, `SSP_EXPIRED`,
   /// `SSP_GATE_FAILED`. Stable across server versions; route the UI on

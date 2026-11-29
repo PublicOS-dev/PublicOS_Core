@@ -269,8 +269,7 @@ extension PublicOSFollows on PublicOS {
   /// accounts reduces naturally to its stored feeds, which is exactly what a
   /// plain list is.
   ///
-  /// Deliberately returns FEEDS, not posts. Fetching + caching is not this
-  /// method's concern; the caller hands these URLs
+  /// Deliberately returns FEEDS, not posts; the caller hands these URLs
   /// to the existing refresh path exactly like any list.
   static Future<List<FollowedFeed>> resolveListItems(int listId) async {
     final session = PublicOS.sessionBlockchainAddress;

@@ -45,8 +45,10 @@ extension PublicOSCitizenKit on PublicOS {
   /// **The tell is the `isMinted` selector.** Every earlier deploy reverts on it;
   /// only this one answers. Probe the selector, not the art.
   ///
-  /// The machine-readable record is
-  /// `ContactOS_Contracts/scripts/nft/citizen-deployed.json`.
+  /// Deployed at block 829,749, superseding `0x08110cF9…5a21`. The
+  /// machine-readable record is `ContactOS_Contracts/scripts/nft/citizen-deployed.json`.
+  ///
+  /// Redeploy: from the manifest (was 0x897314C7…E921).
   static const String kitContractAddress =
       '0xbec5dab26D1F7873E922CE14Ed39F382213C0F46';
 

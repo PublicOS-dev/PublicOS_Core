@@ -1447,7 +1447,7 @@ extension PublicOSSsp on PublicOS {
   // it in ONE call since the registry's apiUrl became canonical and unique:
   // `getSocialServerSlugByApiUrl(scheme://lowercase-host[:port])` → the slug,
   // or "" for a server on the open internet. Decided once per server, kept
-  // 7 days (an SSP's registration rarely changes), the
+  // 7 days, the
   // cards only display. Three answers, never two: `registered`,
   // `unregistered`, and `unknown` when the chain could not say (offline, a
   // chain older than the index); the mark is for `unregistered` ONLY, doubt

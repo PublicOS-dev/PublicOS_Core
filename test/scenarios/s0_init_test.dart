@@ -12,7 +12,6 @@
 //   - Local PublicOS chain reachable at the URL in manager secrets
 //     (defaults to http://127.0.0.1:8545 — a hardhat node)
 //   - jmsl session key + on-chain account exist
-//   - the local key file read by test/fixtures/test_fixtures.dart
 //
 // This test does NOT exercise XMTP or messaging — that's S0 + later scenarios.
 

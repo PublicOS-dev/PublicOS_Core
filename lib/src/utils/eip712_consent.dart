@@ -4,6 +4,7 @@
 // constants is the silent-failure mode (sig verifies on this side,
 // reverts on chain). The test test/eip712_typehashes_test.dart reads the
 // Solidity source and asserts byte-equal match.
+//
 
 import 'dart:convert';
 import 'dart:typed_data';
@@ -15,18 +16,17 @@ import 'package:web3dart/web3dart.dart';
 // Type strings — MUST match Solidity AccountManager.sol byte-for-byte.
 // =========================================================================
 
-// Agreements: the consent also binds the PROTOCOL agreement version
+// The consent also binds the PROTOCOL agreement version
 // the new account accepts (AccountManager reads it from AgreementManager at
 // submit time, so sign with the live `currentVersion(1)`).
 const String createAccountConsentTypeString =
     'CreateAccountConsent(string displayName,address newSession,uint256 deadline,uint256 protocolVersion)';
 
-// add / recovery-reseed / DAO-full-reset
-// share ONE on-chain typehash. The submitter's authority is the gate, not
+// Add / recovery-reseed / DAO-full-reset
+// now share ONE on-chain typehash. The submitter's authority is the gate, not
 // the sig; AccountMemory.consentConsumed keeps each key single-use across all
 // three paths. MUST match AccountManager.sol SESSION_CONSENT_TYPEHASH.
-// `ttl` (seconds, 0 = permanent) is signed by the
-// new key. A key is a *session*.
+// `ttl` (seconds, 0 = permanent) is signed by the new key. A key is a *session*.
 const String sessionConsentTypeString =
     'SessionConsent(address account,address newSession,uint256 ttl,uint256 deadline)';
 

@@ -1,5 +1,4 @@
-/// The social links a profile can show — a FIXED list: anything else is not
-/// displayed.
+/// The social links a profile can show — a FIXED list.
 ///
 /// A profile record is a social link only if its key is on this list; any
 /// other key (a stray write, a DNS-style `TXT` record, anything the protocol

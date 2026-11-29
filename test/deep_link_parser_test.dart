@@ -90,6 +90,36 @@ void main() {
     });
   });
 
+  group('link parameters for the website a tab or an app opens', () {
+    const a = '0xA4C6507bB3D0DC7C4a4D0b0e0fA3B3c9b8a71F6d';
+    test('an app link carries them, minus the apps\' own', () {
+      final l = parse('https://publicos.dev/publicosAddress/$a/app/monsters?table=1234&message=hi&x=a%20b')!;
+      expect(l.type, DeepLinkTarget.app);
+      expect(l.params, {'table': '1234', 'x': 'a b'});
+      expect(l.message, 'hi');
+    });
+    test('a tab link carries them; a tab link with a post does not', () {
+      expect(parse('https://publicos.dev/publicosAddress/$a/tab/site?table=9')!.params, {'table': '9'});
+      final post = parse('https://publicos.dev/publicosAddress/$a/tab/site?post=https%3A%2F%2Fx.test%2Fp&table=9')!;
+      expect(post.post, 'https://x.test/p');
+      expect(post.params, isEmpty);
+    });
+    test('no other link carries any', () {
+      expect(parse('https://publicos.dev/publicosAddress/$a?table=9')!.params, isEmpty);
+      expect(parse('https://publicos.dev/publicosAddress/$a/chat/support?table=9')!.params, isEmpty);
+      expect(parse('https://publicos.dev/publicosAddress/$a/app?table=9')!.params, isEmpty);
+    });
+    test('withLinkParams adds to the address and never replaces the owner\'s own', () {
+      expect(withLinkParams('https://game.test/', {'table': '1234'}), 'https://game.test/?table=1234');
+      expect(withLinkParams('https://game.test/play?lang=es#top', {'table': '1', 'lang': 'en'}),
+          'https://game.test/play?lang=es&table=1#top');
+      expect(withLinkParams('https://game.test/', {}), 'https://game.test/');
+      expect(withLinkParams('https://game.test/', null), 'https://game.test/');
+      expect(withLinkParams('not a url', {'a': 'b'}), 'not a url');
+      expect(withLinkParams('https://game.test/?table=7', {'table': '8'}), 'https://game.test/?table=7');
+    });
+  });
+
   group('refuses everything else — these must reach the browser', () {
     test('publicos.dev paths we deliberately do not claim', () {
       // The marketing site, the lobby and the learning centre must keep
