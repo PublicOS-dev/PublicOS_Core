@@ -240,6 +240,29 @@ extension PublicOSContacts on PublicOS {
     return out.values.toList();
   }
 
+  // -- Last interacted -------------------------------------------------------
+  //
+  // The Contacts tab opens on "Recent": the people the user last opened in
+  // the Browser or sent money to. The apps call this at those two moments.
+
+  /// Stamp [account] as interacted with now. Does nothing for the user's own
+  /// account and for an account that is not a stored contact (it never saves
+  /// one). True when a row was stamped.
+  static Future<bool> markInteracted(EthereumAddress? account) async {
+    final session = PublicOS.sessionBlockchainAddress;
+    if (session == null || account == null) return false;
+    final me = PublicOS.myPublicosAddress?.toLowerCase();
+    if (me != null && account.eip55With0x.toLowerCase() == me) return false;
+    try {
+      final changed = await PublicOS.database.setContactInteracted(
+          session, account.eip55With0x, DateTime.now().millisecondsSinceEpoch);
+      return changed > 0;
+    } catch (e) {
+      Log.e(_tag, '[RECENT] Error: $e');
+      return false;
+    }
+  }
+
   // ============================================================================
   // SECTION 2: LOOKUP
   // ============================================================================

@@ -144,6 +144,11 @@ class Contact {
   /// `PublicOSContacts.setStarred` is the only writer. null = not read.
   final bool? bookmarked;
 
+  /// When the user last opened this contact or sent them money.
+  /// Read it; `PublicOSContacts.markInteracted` is the only writer.
+  /// null = never, or not read.
+  final DateTime? lastInteractedAt;
+
   // ── Group stub ──────────────────────────────────────────────────────────
   /// XMTP conversation topic for group-chat stubs. Null for person contacts.
   /// Presence marks this Contact as a group stub — see [isGroupChat].
@@ -179,6 +184,7 @@ class Contact {
     this.verifiedNftBanner,
     this.mainSafe,
     this.bookmarked,
+    this.lastInteractedAt,
   });
 
   /// True when this Contact is a group-chat stub — identified by the
@@ -430,6 +436,7 @@ class Contact {
     String? verifiedNftBanner,
     String? mainSafe,
     bool? bookmarked,
+    DateTime? lastInteractedAt,
   }) {
     return Contact(
       displayName: displayName ?? this.displayName,
@@ -455,6 +462,7 @@ class Contact {
       verifiedNftBanner: verifiedNftBanner ?? this.verifiedNftBanner,
       mainSafe: mainSafe ?? this.mainSafe,
       bookmarked: bookmarked ?? this.bookmarked,
+      lastInteractedAt: lastInteractedAt ?? this.lastInteractedAt,
     );
   }
 

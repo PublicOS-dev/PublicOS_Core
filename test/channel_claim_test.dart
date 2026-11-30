@@ -131,6 +131,43 @@ void main() {
         isNull);
   });
 
+  test('the proved owner: only a good claim names one', () async {
+    final post = '$_channel/posts/3d5e51cb-d673-4f24-9856-844d427f016e';
+    // A good claim, read at the address it names: the owner is proved.
+    ChannelClaims.fetcher = (_) async => {
+          'channel': {'slug': _slug, 'claim': _claim()}
+        };
+    expect(await ChannelClaims.provenOwner(post), _owner);
+
+    // No claim: the address names an owner, and nothing proves it.
+    ChannelClaims.clear();
+    ChannelClaims.fetcher = (_) async => {
+          'channel': {'slug': _slug}
+        };
+    expect(await ChannelClaims.provenOwner(post), isNull);
+
+    // A claim signed by somebody else's key.
+    ChannelClaims.clear();
+    PostSignatureVerifier.sessionAccountResolver = (_) async => _other;
+    ChannelClaims.fetcher = (_) async => {
+          'channel': {'slug': _slug, 'claim': _claim()}
+        };
+    expect(await ChannelClaims.provenOwner(post), isNull);
+    PostSignatureVerifier.sessionAccountResolver = (_) async => _owner;
+
+    // A copy: a good claim that names another server proves nothing HERE.
+    ChannelClaims.clear();
+    ChannelClaims.fetcher = (_) async => {
+          'channel': {'slug': _slug, 'claim': _claim(server: 'https://elsewhere.test')}
+        };
+    expect(await ChannelClaims.provenOwner(post), isNull);
+
+    // Not one of ours, or nothing to ask about.
+    expect(await ChannelClaims.provenOwner('https://www.theverge.com/rss/index.xml'), isNull);
+    expect(await ChannelClaims.provenOwner(null), isNull);
+    expect(await ChannelClaims.provenOwner(''), isNull);
+  });
+
   test('a channel that cannot be read says nothing, and is asked again', () async {
     var reads = 0;
     ChannelClaims.fetcher = (_) async {

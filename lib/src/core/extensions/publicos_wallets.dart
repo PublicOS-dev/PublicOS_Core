@@ -461,6 +461,31 @@ extension PublicOSWallets on PublicOS {
     }
   }
 
+  /// When the transaction [txHash] was included: the time of its block, read
+  /// from the chain. Null when the chain does not know the transaction, it is
+  /// still pending, or the read fails. A receipt names a transaction by its
+  /// hash only, so this is what tells a fresh payment from an old one.
+  static Future<DateTime?> fetchTxTime(int chainId, String txHash) async {
+    if (txHash.isEmpty) return null;
+    try {
+      final tx = await _evmRpc(chainId, 'eth_getTransactionByHash', [txHash]);
+      if (tx is! Map) return null;
+      final blockNumber = tx['blockNumber'];
+      if (blockNumber is! String || blockNumber.isEmpty) return null; // pending
+      final block =
+          await _evmRpc(chainId, 'eth_getBlockByNumber', [blockNumber, false]);
+      if (block is! Map) return null;
+      final stamp = block['timestamp'];
+      if (stamp is! String) return null;
+      final seconds = int.parse(
+          stamp.startsWith('0x') ? stamp.substring(2) : stamp,
+          radix: 16);
+      return DateTime.fromMillisecondsSinceEpoch(seconds * 1000, isUtc: true);
+    } catch (_) {
+      return null;
+    }
+  }
+
   /// Format a raw on-chain [rawAmount] with [decimals] into a human string,
   /// optionally suffixed with [symbol]. BigInt math throughout (no float drift).
   /// e.g. (1000000, 6, symbol: 'USDC') → '1 USDC'.

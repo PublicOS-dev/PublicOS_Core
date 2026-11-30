@@ -158,4 +158,76 @@ void main() {
         .then((r) => r.read<int>('user_version'));
     expect(version, db.schemaVersion);
   });
+
+  test('v39 adds contacts.last_interacted_at; only its own call writes it',
+      () async {
+    const addr = '0x814f894Eb8F1B36b615baeCB7c4a35eBACa739bD';
+    final raw = sql.sqlite3.open(file.path);
+    // contacts in its v38 shape.
+    raw.execute('''
+      CREATE TABLE contacts (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        publicos_display_name TEXT,
+        publicos_address TEXT,
+        display_name TEXT NOT NULL,
+        is_org_account INTEGER NOT NULL DEFAULT 0,
+        sessions TEXT,
+        records TEXT,
+        registered_inbox_i_ds TEXT,
+        org_members TEXT,
+        org_member_count INTEGER,
+        is_blocked INTEGER NOT NULL DEFAULT 0,
+        is_support INTEGER NOT NULL DEFAULT 0,
+        created_by TEXT,
+        founder_address TEXT,
+        created_at TEXT,
+        updated_at INTEGER NOT NULL,
+        session_address TEXT NOT NULL,
+        xmtp_conversation_topic TEXT,
+        is_citizen INTEGER,
+        is_public_org INTEGER,
+        verified_nft_avatar TEXT,
+        verified_nft_banner TEXT,
+        main_safe TEXT,
+        bookmarked INTEGER NOT NULL DEFAULT 0
+      )''');
+    raw.execute(
+        "INSERT INTO contacts (publicos_address, display_name, updated_at, session_address, bookmarked) VALUES ('$addr', 'ana', 1, '$_session', 1)");
+    raw.execute('PRAGMA user_version = 38');
+    raw.dispose();
+
+    final db = AppDatabase(NativeDatabase(file));
+    addTearDown(db.close);
+
+    var row = (await db.getStoredContacts(_session)).single;
+    expect(row.lastInteractedAt, isNull, reason: 'never, until marked');
+    expect(row.bookmarked, isTrue, reason: 'the row survived the step');
+
+    expect(
+        await db.setContactInteracted(
+            _session, '0x0000000000000000000000000000000000000001', 5),
+        0,
+        reason: 'not a stored contact: nothing is created');
+    // Matched whatever the address case.
+    expect(await db.setContactInteracted(_session, addr.toLowerCase(), 777), 1);
+    expect((await db.getStoredContacts(_session)).length, 1);
+
+    // An ordinary save of the same contact leaves the time (and the star).
+    await db.saveContactRaw({
+      'publicosAddress': addr,
+      'displayName': 'ana b',
+      'updatedAt': 2,
+      'sessionAddress': _session,
+    });
+    row = (await db.getStoredContacts(_session)).single;
+    expect(row.displayName, 'ana b');
+    expect(row.lastInteractedAt, 777);
+    expect(row.bookmarked, isTrue);
+
+    final version = await db
+        .customSelect('PRAGMA user_version')
+        .getSingle()
+        .then((r) => r.read<int>('user_version'));
+    expect(version, db.schemaVersion);
+  });
 }

@@ -93,6 +93,22 @@ class ChannelClaims {
     return _byChannel[key(base)] ??= _read(base);
   }
 
+  /// The account PROVED to own the channel [postOrFeedUrl] belongs to: the
+  /// owner a good claim names, read at the address the claim names. Null when
+  /// the address is not one of ours, the channel carries no claim, the claim
+  /// fails, names another address (a copy), or could not be checked.
+  ///
+  /// The owner part of a channel's address is only what the address says, and
+  /// whoever serves that address wrote it. Anything that pays, reports or
+  /// shows a person as the owner asks here instead.
+  static Future<String?> provenOwner(String? postOrFeedUrl) async {
+    if (postOrFeedUrl == null || postOrFeedUrl.isEmpty) return null;
+    final pending = verdictForUrl(postOrFeedUrl);
+    if (pending == null) return null;
+    final verdict = await pending;
+    return verdict.state == ChannelClaimState.good ? verdict.owner : null;
+  }
+
   /// A claim that arrived with the channel (a feed document's `channel`, a
   /// post's `channel` block): checked here, with no trip to the server.
   static Future<ChannelClaimVerdict> remember(

@@ -241,6 +241,19 @@ extension PublicOSPush on PublicOS {
       } else {
         Log.e(_tag, 'handleIncomingPush failed for topic=$topic: $e');
       }
+      // A welcome that could not be opened is not a message: it is an
+      // invitation into a chat, addressed to this installation's own welcome
+      // topic. A notification for it would carry that topic, and a tap on it
+      // can never open a chat. Say nothing; pull the chat list so the chat
+      // shows up, and its next message is announced the normal way.
+      if (isWelcomeTopic(topic)) {
+        Log.w(_tag, 'a welcome could not be processed; no notification for it');
+        unawaited(client
+            .syncAll(consentStates: const ['allowed', 'unknown'])
+            .timeout(const Duration(seconds: 15))
+            .then((_) {}, onError: (_) {}));
+        return;
+      }
       // Last resort: a neutral line. It is a message we could not decrypt here,
       // not a "request" (that word means a message request in the inbox UI).
       await PublicOSConversations.showMessageNotification(
@@ -250,6 +263,11 @@ extension PublicOSPush on PublicOS {
       );
     }
   }
+
+  /// Whether [topic] is an installation's welcome topic
+  /// (`/xmtp/mls/1/w-<installation id>/proto`) and not a chat's.
+  static bool isWelcomeTopic(String topic) =>
+      topic.startsWith('/xmtp/mls/1/w-') || topic.startsWith('w-');
 
   static Future<void> _handleConversationPush(
     XmtpPlugin client,

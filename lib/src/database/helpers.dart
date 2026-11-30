@@ -93,6 +93,9 @@ class DatabaseHelpers {
       verifiedNftBanner: row.verifiedNftBanner,
       mainSafe: row.mainSafe,
       bookmarked: row.bookmarked,
+      lastInteractedAt: row.lastInteractedAt == null
+          ? null
+          : DateTime.fromMillisecondsSinceEpoch(row.lastInteractedAt!),
     );
   }
 

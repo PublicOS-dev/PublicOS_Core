@@ -98,6 +98,11 @@ class Contacts extends Table {
   /// User-set bookmark flag (default false). Reserved for an upcoming
   /// real-vs-searched contact distinction; not wired to UI yet.
   BoolColumn get bookmarked => boolean().withDefault(const Constant(false))();
+  /// When the user last DID something with this contact, ms since epoch:
+  /// opened them in the Browser, or sent them money. null = never. Read it;
+  /// `saveContactRaw` does not carry it. One call owns it,
+  /// `setContactInteracted`.
+  IntColumn get lastInteractedAt => integer().nullable()();
 }
 
 /// Conversations table - stores XMTP messaging channels (DMs and groups).
@@ -834,7 +839,7 @@ class AppDatabase extends _$AppDatabase {
   AppDatabase([QueryExecutor? executor]) : super(executor ?? _openConnection());
 
   @override
-  int get schemaVersion => 38;
+  int get schemaVersion => 39;
 
   /// A new id for a list across devices: 16 random bytes as 32 hex.
   static String newSyncId() {
@@ -1568,6 +1573,23 @@ class AppDatabase extends _$AppDatabase {
                   .isNotEmpty;
               if (!has) await m.createTable(settingsSyncStates);
               debugPrint('AppDatabase: v38 — settings sync memory');
+            }
+            if (from < 39) {
+              // contacts.last_interacted_at: the Contacts tab's
+              // "Recent" order. Purely additive; null on every existing row =
+              // never. Guarded like v34: the ladder test's files may have no
+              // contacts table, and a file created in this run has the column.
+              final hasContacts = (await m.database
+                      .customSelect(
+                          "SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'contacts'")
+                      .get())
+                  .isNotEmpty;
+              if (hasContacts &&
+                  !await _hasColumn(m, 'contacts', 'last_interacted_at')) {
+                await m.addColumn(contacts, contacts.lastInteractedAt);
+                debugPrint(
+                    'AppDatabase: v39 — contacts.last_interacted_at added');
+              }
             }
           });
         },
@@ -2992,6 +3014,22 @@ class AppDatabase extends _$AppDatabase {
       'WHERE session_address = ? AND publicos_address = ? COLLATE NOCASE',
       variables: [
         Variable.withBool(starred),
+        Variable.withString(sessionAddr),
+        Variable.withString(publicosAddress),
+      ],
+      updates: {contacts},
+    );
+  }
+
+  /// Stamp one stored contact as just interacted with (this is the column's
+  /// only writer). Returns the rows changed: 0 = not a stored contact.
+  Future<int> setContactInteracted(
+      String sessionAddr, String publicosAddress, int atMs) {
+    return customUpdate(
+      'UPDATE contacts SET last_interacted_at = ? '
+      'WHERE session_address = ? AND publicos_address = ? COLLATE NOCASE',
+      variables: [
+        Variable.withInt(atMs),
         Variable.withString(sessionAddr),
         Variable.withString(publicosAddress),
       ],

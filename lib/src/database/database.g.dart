@@ -787,6 +787,12 @@ class $ContactsTable extends Contacts with TableInfo<$ContactsTable, Contact> {
       defaultConstraints:
           GeneratedColumn.constraintIsAlways('CHECK ("bookmarked" IN (0, 1))'),
       defaultValue: const Constant(false));
+  static const VerificationMeta _lastInteractedAtMeta =
+      const VerificationMeta('lastInteractedAt');
+  @override
+  late final GeneratedColumn<int> lastInteractedAt = GeneratedColumn<int>(
+      'last_interacted_at', aliasedName, true,
+      type: DriftSqlType.int, requiredDuringInsert: false);
   @override
   List<GeneratedColumn> get $columns => [
         id,
@@ -812,7 +818,8 @@ class $ContactsTable extends Contacts with TableInfo<$ContactsTable, Contact> {
         verifiedNftAvatar,
         verifiedNftBanner,
         mainSafe,
-        bookmarked
+        bookmarked,
+        lastInteractedAt
       ];
   @override
   String get aliasedName => _alias ?? actualTableName;
@@ -953,6 +960,12 @@ class $ContactsTable extends Contacts with TableInfo<$ContactsTable, Contact> {
           bookmarked.isAcceptableOrUnknown(
               data['bookmarked']!, _bookmarkedMeta));
     }
+    if (data.containsKey('last_interacted_at')) {
+      context.handle(
+          _lastInteractedAtMeta,
+          lastInteractedAt.isAcceptableOrUnknown(
+              data['last_interacted_at']!, _lastInteractedAtMeta));
+    }
     return context;
   }
 
@@ -1011,6 +1024,8 @@ class $ContactsTable extends Contacts with TableInfo<$ContactsTable, Contact> {
           .read(DriftSqlType.string, data['${effectivePrefix}main_safe']),
       bookmarked: attachedDatabase.typeMapping
           .read(DriftSqlType.bool, data['${effectivePrefix}bookmarked'])!,
+      lastInteractedAt: attachedDatabase.typeMapping
+          .read(DriftSqlType.int, data['${effectivePrefix}last_interacted_at']),
     );
   }
 
@@ -1065,6 +1080,12 @@ class Contact extends DataClass implements Insertable<Contact> {
   /// User-set bookmark flag (default false). Reserved for an upcoming
   /// real-vs-searched contact distinction; not wired to UI yet.
   final bool bookmarked;
+
+  /// When the user last DID something with this contact, ms since epoch:
+  /// opened them in the Browser, or sent them money. null = never. Read it;
+  /// `saveContactRaw` does not carry it. One call owns it,
+  /// `setContactInteracted`.
+  final int? lastInteractedAt;
   const Contact(
       {required this.id,
       this.publicosDisplayName,
@@ -1089,7 +1110,8 @@ class Contact extends DataClass implements Insertable<Contact> {
       this.verifiedNftAvatar,
       this.verifiedNftBanner,
       this.mainSafe,
-      required this.bookmarked});
+      required this.bookmarked,
+      this.lastInteractedAt});
   @override
   Map<String, Expression> toColumns(bool nullToAbsent) {
     final map = <String, Expression>{};
@@ -1149,6 +1171,9 @@ class Contact extends DataClass implements Insertable<Contact> {
       map['main_safe'] = Variable<String>(mainSafe);
     }
     map['bookmarked'] = Variable<bool>(bookmarked);
+    if (!nullToAbsent || lastInteractedAt != null) {
+      map['last_interacted_at'] = Variable<int>(lastInteractedAt);
+    }
     return map;
   }
 
@@ -1210,6 +1235,9 @@ class Contact extends DataClass implements Insertable<Contact> {
           ? const Value.absent()
           : Value(mainSafe),
       bookmarked: Value(bookmarked),
+      lastInteractedAt: lastInteractedAt == null && nullToAbsent
+          ? const Value.absent()
+          : Value(lastInteractedAt),
     );
   }
 
@@ -1246,6 +1274,7 @@ class Contact extends DataClass implements Insertable<Contact> {
           serializer.fromJson<String?>(json['verifiedNftBanner']),
       mainSafe: serializer.fromJson<String?>(json['mainSafe']),
       bookmarked: serializer.fromJson<bool>(json['bookmarked']),
+      lastInteractedAt: serializer.fromJson<int?>(json['lastInteractedAt']),
     );
   }
   @override
@@ -1277,6 +1306,7 @@ class Contact extends DataClass implements Insertable<Contact> {
       'verifiedNftBanner': serializer.toJson<String?>(verifiedNftBanner),
       'mainSafe': serializer.toJson<String?>(mainSafe),
       'bookmarked': serializer.toJson<bool>(bookmarked),
+      'lastInteractedAt': serializer.toJson<int?>(lastInteractedAt),
     };
   }
 
@@ -1304,7 +1334,8 @@ class Contact extends DataClass implements Insertable<Contact> {
           Value<String?> verifiedNftAvatar = const Value.absent(),
           Value<String?> verifiedNftBanner = const Value.absent(),
           Value<String?> mainSafe = const Value.absent(),
-          bool? bookmarked}) =>
+          bool? bookmarked,
+          Value<int?> lastInteractedAt = const Value.absent()}) =>
       Contact(
         id: id ?? this.id,
         publicosDisplayName: publicosDisplayName.present
@@ -1344,6 +1375,9 @@ class Contact extends DataClass implements Insertable<Contact> {
             : this.verifiedNftBanner,
         mainSafe: mainSafe.present ? mainSafe.value : this.mainSafe,
         bookmarked: bookmarked ?? this.bookmarked,
+        lastInteractedAt: lastInteractedAt.present
+            ? lastInteractedAt.value
+            : this.lastInteractedAt,
       );
   Contact copyWithCompanion(ContactsCompanion data) {
     return Contact(
@@ -1395,6 +1429,9 @@ class Contact extends DataClass implements Insertable<Contact> {
       mainSafe: data.mainSafe.present ? data.mainSafe.value : this.mainSafe,
       bookmarked:
           data.bookmarked.present ? data.bookmarked.value : this.bookmarked,
+      lastInteractedAt: data.lastInteractedAt.present
+          ? data.lastInteractedAt.value
+          : this.lastInteractedAt,
     );
   }
 
@@ -1424,7 +1461,8 @@ class Contact extends DataClass implements Insertable<Contact> {
           ..write('verifiedNftAvatar: $verifiedNftAvatar, ')
           ..write('verifiedNftBanner: $verifiedNftBanner, ')
           ..write('mainSafe: $mainSafe, ')
-          ..write('bookmarked: $bookmarked')
+          ..write('bookmarked: $bookmarked, ')
+          ..write('lastInteractedAt: $lastInteractedAt')
           ..write(')'))
         .toString();
   }
@@ -1454,7 +1492,8 @@ class Contact extends DataClass implements Insertable<Contact> {
         verifiedNftAvatar,
         verifiedNftBanner,
         mainSafe,
-        bookmarked
+        bookmarked,
+        lastInteractedAt
       ]);
   @override
   bool operator ==(Object other) =>
@@ -1483,7 +1522,8 @@ class Contact extends DataClass implements Insertable<Contact> {
           other.verifiedNftAvatar == this.verifiedNftAvatar &&
           other.verifiedNftBanner == this.verifiedNftBanner &&
           other.mainSafe == this.mainSafe &&
-          other.bookmarked == this.bookmarked);
+          other.bookmarked == this.bookmarked &&
+          other.lastInteractedAt == this.lastInteractedAt);
 }
 
 class ContactsCompanion extends UpdateCompanion<Contact> {
@@ -1511,6 +1551,7 @@ class ContactsCompanion extends UpdateCompanion<Contact> {
   final Value<String?> verifiedNftBanner;
   final Value<String?> mainSafe;
   final Value<bool> bookmarked;
+  final Value<int?> lastInteractedAt;
   const ContactsCompanion({
     this.id = const Value.absent(),
     this.publicosDisplayName = const Value.absent(),
@@ -1536,6 +1577,7 @@ class ContactsCompanion extends UpdateCompanion<Contact> {
     this.verifiedNftBanner = const Value.absent(),
     this.mainSafe = const Value.absent(),
     this.bookmarked = const Value.absent(),
+    this.lastInteractedAt = const Value.absent(),
   });
   ContactsCompanion.insert({
     this.id = const Value.absent(),
@@ -1562,6 +1604,7 @@ class ContactsCompanion extends UpdateCompanion<Contact> {
     this.verifiedNftBanner = const Value.absent(),
     this.mainSafe = const Value.absent(),
     this.bookmarked = const Value.absent(),
+    this.lastInteractedAt = const Value.absent(),
   })  : displayName = Value(displayName),
         updatedAt = Value(updatedAt),
         sessionAddress = Value(sessionAddress);
@@ -1590,6 +1633,7 @@ class ContactsCompanion extends UpdateCompanion<Contact> {
     Expression<String>? verifiedNftBanner,
     Expression<String>? mainSafe,
     Expression<bool>? bookmarked,
+    Expression<int>? lastInteractedAt,
   }) {
     return RawValuesInsertable({
       if (id != null) 'id': id,
@@ -1619,6 +1663,7 @@ class ContactsCompanion extends UpdateCompanion<Contact> {
       if (verifiedNftBanner != null) 'verified_nft_banner': verifiedNftBanner,
       if (mainSafe != null) 'main_safe': mainSafe,
       if (bookmarked != null) 'bookmarked': bookmarked,
+      if (lastInteractedAt != null) 'last_interacted_at': lastInteractedAt,
     });
   }
 
@@ -1646,7 +1691,8 @@ class ContactsCompanion extends UpdateCompanion<Contact> {
       Value<String?>? verifiedNftAvatar,
       Value<String?>? verifiedNftBanner,
       Value<String?>? mainSafe,
-      Value<bool>? bookmarked}) {
+      Value<bool>? bookmarked,
+      Value<int?>? lastInteractedAt}) {
     return ContactsCompanion(
       id: id ?? this.id,
       publicosDisplayName: publicosDisplayName ?? this.publicosDisplayName,
@@ -1673,6 +1719,7 @@ class ContactsCompanion extends UpdateCompanion<Contact> {
       verifiedNftBanner: verifiedNftBanner ?? this.verifiedNftBanner,
       mainSafe: mainSafe ?? this.mainSafe,
       bookmarked: bookmarked ?? this.bookmarked,
+      lastInteractedAt: lastInteractedAt ?? this.lastInteractedAt,
     );
   }
 
@@ -1753,6 +1800,9 @@ class ContactsCompanion extends UpdateCompanion<Contact> {
     if (bookmarked.present) {
       map['bookmarked'] = Variable<bool>(bookmarked.value);
     }
+    if (lastInteractedAt.present) {
+      map['last_interacted_at'] = Variable<int>(lastInteractedAt.value);
+    }
     return map;
   }
 
@@ -1782,7 +1832,8 @@ class ContactsCompanion extends UpdateCompanion<Contact> {
           ..write('verifiedNftAvatar: $verifiedNftAvatar, ')
           ..write('verifiedNftBanner: $verifiedNftBanner, ')
           ..write('mainSafe: $mainSafe, ')
-          ..write('bookmarked: $bookmarked')
+          ..write('bookmarked: $bookmarked, ')
+          ..write('lastInteractedAt: $lastInteractedAt')
           ..write(')'))
         .toString();
   }
@@ -10853,6 +10904,7 @@ typedef $$ContactsTableCreateCompanionBuilder = ContactsCompanion Function({
   Value<String?> verifiedNftBanner,
   Value<String?> mainSafe,
   Value<bool> bookmarked,
+  Value<int?> lastInteractedAt,
 });
 typedef $$ContactsTableUpdateCompanionBuilder = ContactsCompanion Function({
   Value<int> id,
@@ -10879,6 +10931,7 @@ typedef $$ContactsTableUpdateCompanionBuilder = ContactsCompanion Function({
   Value<String?> verifiedNftBanner,
   Value<String?> mainSafe,
   Value<bool> bookmarked,
+  Value<int?> lastInteractedAt,
 });
 
 class $$ContactsTableFilterComposer
@@ -10970,6 +11023,10 @@ class $$ContactsTableFilterComposer
 
   ColumnFilters<bool> get bookmarked => $composableBuilder(
       column: $table.bookmarked, builder: (column) => ColumnFilters(column));
+
+  ColumnFilters<int> get lastInteractedAt => $composableBuilder(
+      column: $table.lastInteractedAt,
+      builder: (column) => ColumnFilters(column));
 }
 
 class $$ContactsTableOrderingComposer
@@ -11062,6 +11119,10 @@ class $$ContactsTableOrderingComposer
 
   ColumnOrderings<bool> get bookmarked => $composableBuilder(
       column: $table.bookmarked, builder: (column) => ColumnOrderings(column));
+
+  ColumnOrderings<int> get lastInteractedAt => $composableBuilder(
+      column: $table.lastInteractedAt,
+      builder: (column) => ColumnOrderings(column));
 }
 
 class $$ContactsTableAnnotationComposer
@@ -11144,6 +11205,9 @@ class $$ContactsTableAnnotationComposer
 
   GeneratedColumn<bool> get bookmarked => $composableBuilder(
       column: $table.bookmarked, builder: (column) => column);
+
+  GeneratedColumn<int> get lastInteractedAt => $composableBuilder(
+      column: $table.lastInteractedAt, builder: (column) => column);
 }
 
 class $$ContactsTableTableManager extends RootTableManager<
@@ -11193,6 +11257,7 @@ class $$ContactsTableTableManager extends RootTableManager<
             Value<String?> verifiedNftBanner = const Value.absent(),
             Value<String?> mainSafe = const Value.absent(),
             Value<bool> bookmarked = const Value.absent(),
+            Value<int?> lastInteractedAt = const Value.absent(),
           }) =>
               ContactsCompanion(
             id: id,
@@ -11219,6 +11284,7 @@ class $$ContactsTableTableManager extends RootTableManager<
             verifiedNftBanner: verifiedNftBanner,
             mainSafe: mainSafe,
             bookmarked: bookmarked,
+            lastInteractedAt: lastInteractedAt,
           ),
           createCompanionCallback: ({
             Value<int> id = const Value.absent(),
@@ -11245,6 +11311,7 @@ class $$ContactsTableTableManager extends RootTableManager<
             Value<String?> verifiedNftBanner = const Value.absent(),
             Value<String?> mainSafe = const Value.absent(),
             Value<bool> bookmarked = const Value.absent(),
+            Value<int?> lastInteractedAt = const Value.absent(),
           }) =>
               ContactsCompanion.insert(
             id: id,
@@ -11271,6 +11338,7 @@ class $$ContactsTableTableManager extends RootTableManager<
             verifiedNftBanner: verifiedNftBanner,
             mainSafe: mainSafe,
             bookmarked: bookmarked,
+            lastInteractedAt: lastInteractedAt,
           ),
           withReferenceMapper: (p0) => p0
               .map((e) => (
