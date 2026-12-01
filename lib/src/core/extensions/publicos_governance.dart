@@ -2021,6 +2021,9 @@ extension PublicOSGovernance on PublicOS {
   }
 
   /// Updates the label for an existing inbox ID for an org.
+  /// Through an org vote, like register and remove: XmtpManager's
+  /// `updateInboxIdLabelForOrg` is `onlyOrgManager`, so calling it directly
+  /// with the member's key always reverted.
   static Future<bool> updateInboxIdLabelForOrg(EthereumAddress orgAddress, Uint8List inboxId, String newLabel) async {
     if (!PublicOS.isAuthenticated || PublicOS.currentBlockchainPrivateKey == null) {
       Log.w(_tag, 'Authentication and private key required to update org inbox ID label.');
@@ -2029,8 +2032,22 @@ extension PublicOSGovernance on PublicOS {
     try {
       Log.d(_tag, 'Updating Org Inbox ID Label for org ${orgAddress.eip55With0x}: ${bytes32ToString(inboxId)} to $newLabel');
       await Future.any([
-        PublicOSBsp.xmtpManagerContract.updateInboxIdLabelForOrg(
-          (orgAddress: orgAddress, inboxId: inboxId, newLabel: newLabel),
+        sendStartVote(
+          (
+            orgAddress: orgAddress,
+            tag: Uint8List(32), // no topic: only the default delegations count
+            actionType: VoteActionType.updateInboxIdLabel.chainIndex,
+            params: [
+              EthereumAddress.fromHex('0x0000000000000000000000000000000000000000'), // targetAddress
+              BigInt.zero, // valueParam
+              '', // keyParam
+              newLabel, // valueStringParam
+              BigInt.zero, // recordTypeValueParam
+              '', // customTypeParam
+              inboxId, // dataParam
+              BigInt.zero, // operationParam
+            ],
+          ),
           credentials: PublicOS.currentBlockchainPrivateKey!,
         ),
         Future.delayed(const Duration(seconds: 10)).then((_) => throw TimeoutException('Updating org inbox ID label timed out')),

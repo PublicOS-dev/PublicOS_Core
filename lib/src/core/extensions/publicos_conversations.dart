@@ -2302,10 +2302,33 @@ extension PublicOSConversations on PublicOS {
           return 'shared a link 🔗';
         }
       }
-      return text.length > 100 ? '${text.substring(0, 100)}...' : text;
+      return _clipPreviewText(text, urlPattern);
     }
 
     return '';
+  }
+
+  /// Cuts a text preview to about 100 characters, never inside a link.
+  ///
+  /// Android builds its own "Open link" button from the notification's text,
+  /// so a link cut in half opens the app on an address that does not exist.
+  /// A link the cut would land in is kept whole when it ends within
+  /// [_previewLinkMax]; a longer one is left out, so no broken link is offered.
+  static const int _previewMax = 100;
+  static const int _previewLinkMax = 300;
+  static String _clipPreviewText(String text, RegExp urlPattern) {
+    if (text.length <= _previewMax) return text;
+    for (final m in urlPattern.allMatches(text)) {
+      if (m.start >= _previewMax) break;
+      if (m.end <= _previewMax) continue;
+      // The cut lands inside this link.
+      if (m.end <= _previewLinkMax) {
+        // The space keeps the dots out of the link.
+        return m.end == text.length ? text : '${text.substring(0, m.end)} ...';
+      }
+      return '${text.substring(0, m.start).trimRight()}...';
+    }
+    return '${text.substring(0, _previewMax)}...';
   }
 
   /// A **receipt** (`transactionReference`) — "someone paid you".
