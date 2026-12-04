@@ -1,4 +1,6 @@
 import 'package:publicos_core/src/utils/channel_claim.dart';
+import 'package:publicos_core/src/utils/deep_link_parser.dart';
+import 'package:publicos_core/src/utils/content_hash.dart' show targetHashOf;
 import 'package:publicos_core/src/utils/channel_url.dart'
     show postRefOf, channelBaseOf;
 import 'package:publicos_core/src/utils/log.dart';
@@ -168,11 +170,55 @@ class PostMedia {
 /// `{url, hash}`: the post another post quotes, reposts or answers
 /// (spec § Quotes and reposts, § Replies). [hash] is null for an unsigned
 /// original.
+///
+/// [url] is the post's publicos.dev share link when the post was found on a
+/// profile's tab (`…/publicosAddress/<account>/tab/<key>?post=<address>`),
+/// else the post's own address. [postUrl] is the address either way.
 class PostPointer {
   final String url;
   final String? hash;
 
   const PostPointer({required this.url, this.hash});
+
+  /// The post's own address: [url], or the one a share link carries.
+  String get postUrl => parse(url)?.post ?? url;
+
+  /// Where the pointing author says the post was found (a profile and one
+  /// of its tab keys), when [url] is a tab's share link. A claim: the reader
+  /// checks that the tab lists the post's channel before showing it.
+  ({String address, String key})? get foundAt {
+    final link = parse(url);
+    final key = link?.key;
+    if (link == null ||
+        link.post == null ||
+        link.kind != DeepLinkKind.publicosAddress ||
+        link.type != DeepLinkTarget.tab ||
+        key == null ||
+        key.isEmpty) {
+      return null;
+    }
+    return (address: link.identifier, key: key);
+  }
+
+  /// The pointer at [post]: its share link when it was found on a profile's
+  /// tab, else its permalink; and, when it is signed, the hash of its signed
+  /// object. Null when the post has no permalink. A repost is never the
+  /// target: the pointer goes to the post it reposts (spec § Quotes and
+  /// reposts, one level).
+  static PostPointer? of(Post post) {
+    if (post.isRepost) return post.quote;
+    final own = post.url;
+    if (own == null || postRefOf(own) == null) return null;
+    final at = post.feedFoundAtAccountAddress;
+    final key = post.feedRecordKey;
+    final url = at != null && at.isNotEmpty && key != null && key.isNotEmpty
+        ? postShareLink(postUrl: own, foundAtAddress: at, tabKey: key)
+        : own;
+    final so = post.signedObject;
+    return PostPointer(
+        url: url,
+        hash: post.isSigned && so != null ? targetHashOf(so) : null);
+  }
 
   static PostPointer? tryFromJson(Object? raw) {
     if (raw is! Map) return null;
@@ -819,6 +865,23 @@ class Post {
       reactionsUrl: reactionsUrl ?? '$postBase/reactions',
     );
   }
+
+  /// Any content of the post's own (spec § Item): what makes a post with a
+  /// `quote` a quote, and its absence a repost.
+  bool get hasOwnContent =>
+      title.isNotEmpty ||
+      (contentText?.isNotEmpty ?? false) ||
+      (externalUrl?.isNotEmpty ?? false) ||
+      heroMedia.isNotEmpty ||
+      supportMedia.isNotEmpty ||
+      audio != null;
+
+  /// A repost: a `quote` and nothing of its own. Comments, votes and
+  /// reactions belong to the original.
+  bool get isRepost => quote != null && !hasOwnContent;
+
+  /// A quote: a post of its own that points at another post.
+  bool get isQuote => quote != null && hasOwnContent;
 
   /// True when the item carries a signature pair. Whether it holds is the
   /// verifier's answer.

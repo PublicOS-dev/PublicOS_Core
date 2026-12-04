@@ -5,7 +5,10 @@ import 'dart:convert';
 /// them (my_rss_server internal/handlers/notif_inbox.go). Pure data: the app
 /// writes the sentence from [SocialNotification.kind] + the actor's name.
 
-/// The six kinds, as the wire spells them.
+/// The kinds, as the wire spells them. [reactionMilestone] is a count ("50
+/// people reacted"): a hosting server sends it in place of single reactions
+/// once an item is past its first 20 people, and it follows the reaction
+/// switch (it has none of its own).
 class SocialNotificationKind {
   SocialNotificationKind._();
   static const comment = 'comment';
@@ -14,13 +17,15 @@ class SocialNotificationKind {
   static const reaction = 'reaction';
   static const followRequest = 'follow_request';
   static const followApproved = 'follow_approved';
+  static const reactionMilestone = 'reaction_milestone';
   static const all = [
     comment,
     reply,
     mention,
     reaction,
     followRequest,
-    followApproved
+    followApproved,
+    reactionMilestone
   ];
   static bool isKind(String k) => all.contains(k);
 }
@@ -34,6 +39,7 @@ class SocialNotification {
   final String actor; // EIP-55 account
   final String postUrl;
   final String itemUrl;
+  final int count; // reaction_milestone: how many people reacted; else 0
   final DateTime occurredAt;
   final DateTime receivedAt;
   final bool read;
@@ -46,6 +52,7 @@ class SocialNotification {
     required this.actor,
     required this.postUrl,
     required this.itemUrl,
+    this.count = 0,
     required this.occurredAt,
     required this.receivedAt,
     required this.read,
@@ -60,6 +67,7 @@ class SocialNotification {
         actor: j['actor'] as String,
         postUrl: j['post_url'] as String? ?? '',
         itemUrl: j['item_url'] as String? ?? '',
+        count: (j['count'] as num?)?.toInt() ?? 0,
         occurredAt: DateTime.tryParse(j['occurred_at'] as String? ?? '') ??
             DateTime.now().toUtc(),
         receivedAt: DateTime.tryParse(j['received_at'] as String? ?? '') ??
@@ -82,6 +90,7 @@ class SocialNotification {
         'actor': actor,
         'post_url': postUrl,
         'item_url': itemUrl,
+        if (count > 0) 'count': count,
         'occurred_at': occurredAt.toUtc().toIso8601String(),
         'seq': seq,
       };
@@ -178,6 +187,10 @@ class NotifTarget {
           .map((e) => NotifTarget.fromJson((e as Map).cast<String, dynamic>()))
           .toList();
 
-  bool wants(String kind) =>
-      kinds[kind] ?? (kind != SocialNotificationKind.reaction);
+  /// Every kind is on unless switched off. A reaction count follows the
+  /// reaction switch.
+  bool wants(String kind) => kinds[kind == SocialNotificationKind.reactionMilestone
+          ? SocialNotificationKind.reaction
+          : kind] ??
+      true;
 }

@@ -40,7 +40,7 @@ class ActivityEventType {
   // Stored in the same table as the chain feed, slug `social_<kind>` with the
   // six wire kinds (comment · reply · mention · reaction · follow_request ·
   // follow_approved). `actor` is the acting account; `data` carries
-  // {id, from, post_url, item_url, seq?}. The dedup key is the notification id
+  // {id, from, post_url, item_url, seq?, count?}. The dedup key is the notification id
   // (`txHash` = id, `logIndex` = 0), so a push and the 15-min pull never show
   // one event twice.
   static const socialPrefix = 'social_';
@@ -124,6 +124,7 @@ class ActivityEvent {
       'item_url': d['item_url'] ?? '',
     };
     if (d['seq'] != null) data['seq'] = (d['seq'] as num).toInt();
+    if (d['count'] != null) data['count'] = (d['count'] as num).toInt();
     return ActivityEvent(
       eventType: ActivityEventType.socialPrefix + (d['kind'] as String),
       actor: d['actor'] as String,

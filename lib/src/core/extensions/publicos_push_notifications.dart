@@ -23,6 +23,7 @@ import 'package:publicos_core/src/utils/social_crypto.dart';
 ///   - [registerWithNotifServer]      / DeleteInstallation
 ///   - [subscribeAllConversations]    / SubscribeWithMetadata
 ///   - [subscribeNewConversation]     / incremental SubscribeWithMetadata
+///   - [unsubscribeConversations]     / Unsubscribe (blocked conversations)
 ///   - [unregister]                   / DeleteInstallation
 ///   - [handleIncomingPush]           / processPushMessage + processWelcome
 ///
@@ -113,8 +114,16 @@ extension PublicOSPush on PublicOS {
       return;
     }
 
+    // Blocked conversations (consent `denied`) get no push. The block may have
+    // been made on another device of this inbox (consent syncs between them),
+    // and this device's subscription from before the block is still on the
+    // server, so they are left out of the subscribe AND unsubscribed below.
+    final denied = await _deniedTopics(client);
+
     try {
-      final subs = await client.getAllPushTopics();
+      final subs = (await client.getAllPushTopics())
+          .where((s) => !denied.contains(wireTopic(s.topic)))
+          .toList();
       final payload = {
         'installationId': installationId,
         'subscriptions': subs.map(_toSubscriptionJson).toList(),
@@ -124,6 +133,44 @@ extension PublicOSPush on PublicOS {
           'status=${resp.statusCode}');
     } catch (e) {
       Log.e(_tag, 'subscribeAllConversations failed: $e');
+    }
+
+    if (denied.isNotEmpty) await unsubscribeConversations(denied.toList());
+  }
+
+  /// Wire topics of every conversation whose consent is `denied`. Empty on
+  /// any error: a failed read must never drop a subscription.
+  static Future<Set<String>> _deniedTopics(XmtpPlugin client) async {
+    try {
+      final dms = await client.listDms(consentState: 'denied');
+      final groups = await client.listGroups(consentState: 'denied');
+      return {
+        for (final raw in [...dms, ...groups])
+          if (raw['topic'] is String) wireTopic(raw['topic'] as String),
+      };
+    } catch (e) {
+      Log.w(_tag, 'could not list blocked conversations: $e');
+      return {};
+    }
+  }
+
+  /// Stop push for these conversations on THIS installation (the server's
+  /// `Unsubscribe`; harmless to repeat). Called when a conversation is
+  /// blocked, and for every blocked conversation by
+  /// [subscribeAllConversations]. [topics] may be bare ids or wire form.
+  static Future<void> unsubscribeConversations(List<String> topics) async {
+    if (topics.isEmpty) return;
+    final installationId = await _installationId();
+    if (installationId == null) return;
+    try {
+      final resp = await _post('/Unsubscribe', {
+        'installationId': installationId,
+        'topics': topics.map(wireTopic).toList(),
+      });
+      Log.i(_tag, 'unsubscribeConversations OK ${topics.length} topics '
+          'status=${resp.statusCode}');
+    } catch (e) {
+      Log.e(_tag, 'unsubscribeConversations failed: $e');
     }
   }
 

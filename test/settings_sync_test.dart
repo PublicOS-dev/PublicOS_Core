@@ -363,6 +363,52 @@ void main() {
       expect((await a.bookmarks())['Saved'], isEmpty);
     });
 
+    // An item of the file no device can store: a place in a bookmark list
+    // whose bookmark is gone. A removes the bookmark while B, offline, moves
+    // it to another list, so the file ends with the place and no bookmark.
+    // Each device reads its own missing row as a removal and takes the place
+    // out of the file. That removes nothing a user holds.
+    test('a place in a list whose bookmark is gone leaves the file and takes '
+        'nothing else with it', () async {
+      await a.bookmark('p1', 'Saved');
+      await a.bookmark('p2', 'Saved');
+      await paired();
+      await a.db.deleteBookmarkedPost('p1', _feed, a.session);
+      await b.bookmark('p1', 'Work');
+      await a.sync();
+      await b.sync();
+      Future<Map<String, dynamic>> items() async {
+        final file = SettingsFileCodec.parse(server.bytes!);
+        final key = SettingsFileCodec.unsealKey(file, a.key)!;
+        return (jsonDecode(utf8.decode(SettingsFileCodec.open(file, key)))
+            as Map<String, dynamic>)['items'] as Map<String, dynamic>;
+      }
+
+      bool orphan(String k) => k.contains('|b:p1');
+      expect((await items()).keys.where(orphan), isNotEmpty,
+          reason: 'the file holds the place without its bookmark');
+      expect((await items()).keys.any((k) => k.startsWith('bm:p1')), isFalse);
+
+      // A few rounds: both settle, and the uploads stop.
+      for (var i = 0; i < 3; i++) {
+        await a.sync();
+        await b.sync();
+      }
+      final before = server.uploads;
+      expect(await a.sync(), SettingsSyncOutcome.upToDate);
+      expect(await b.sync(), SettingsSyncOutcome.upToDate);
+      expect(server.uploads, before);
+      expect((await items()).keys.where(orphan), isEmpty);
+
+      // What the users hold is all there: the other bookmark, both lists.
+      for (final d in [a, b]) {
+        final held = await d.bookmarks();
+        expect(held['Saved'], {'p2'});
+        expect(held['Work'], isEmpty);
+      }
+      expect((await items()).keys.any((k) => k.startsWith('bm:p2')), isTrue);
+    });
+
     test('a removed device gets a new key it can not open', () async {
       await paired();
       final oldKey = SettingsFileCodec.unsealKey(

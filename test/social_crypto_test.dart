@@ -147,7 +147,7 @@ void main() {
     expect(fromRow.timestamp, ev.timestamp);
   });
 
-  test('NotifTarget.wants defaults reactions off and the rest on', () {
+  test('NotifTarget.wants defaults every kind on; a count follows reactions', () {
     const t = NotifTarget(
         id: 'x',
         label: 'PublicOS',
@@ -156,8 +156,18 @@ void main() {
         enabled: true,
         kinds: {},
         removable: false);
-    expect(t.wants(SocialNotificationKind.reaction), isFalse);
+    expect(t.wants(SocialNotificationKind.reaction), isTrue);
+    expect(t.wants(SocialNotificationKind.reactionMilestone), isTrue);
     expect(t.wants(SocialNotificationKind.reply), isTrue);
+    const off = NotifTarget(
+        id: 'x',
+        label: 'PublicOS',
+        gateway: 'https://push.publicos.dev',
+        handle: 'h',
+        enabled: true,
+        kinds: {'reaction': false},
+        removable: false);
+    expect(off.wants(SocialNotificationKind.reactionMilestone), isFalse);
     final t2 = NotifTarget.fromJson({
       'id': 'x',
       'gateway': 'g',

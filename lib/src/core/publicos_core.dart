@@ -940,6 +940,8 @@ class PublicOS {
     client.registerCodec(ReadReceiptCodec());
     client.registerCodec(ActionsCodec());
     client.registerCodec(IntentCodec());
+    // An interface an agent describes and the app draws (publicos.dev/a2ui).
+    client.registerCodec(A2uiCodec());
     // On-chain transaction content types (XIP-21 receipt / XIP-59 request).
     // Registered so the client can SEND them (encode goes through the registry);
     // receive already worked via the by-typeId re-parse fallback.
@@ -1445,6 +1447,7 @@ class PublicOS {
     xmtpClient.registerCodec(ReadReceiptCodec());
     xmtpClient.registerCodec(ActionsCodec());
     xmtpClient.registerCodec(IntentCodec());
+    xmtpClient.registerCodec(A2uiCodec());
     // On-chain transaction content types (XIP-21 receipt / XIP-59 request) —
     // registered so this client can send/encode them. See _registerDefaultXmtpCodecs.
     xmtpClient.registerCodec(TransactionReferenceCodec());

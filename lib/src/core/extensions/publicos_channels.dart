@@ -733,6 +733,59 @@ extension PublicOSChannels on PublicOS {
     }
   }
 
+  /// Asks the original's server whether [pointer] may be quoted, reposted
+  /// or answered (spec § The quote check): `kind` is `quote`, `repost` or
+  /// `reply`. The answer is one boolean; no answer is a no. The posting
+  /// server asks again on upload, so this is only to tell the user before
+  /// they write.
+  static Future<bool> quoteCheck(PostPointer pointer, String kind) async {
+    final ref = postRefOf(pointer.postUrl);
+    final me = PublicOS.myPublicosAddress;
+    if (ref == null) return false;
+    try {
+      final uri = Uri.parse('${ref.server}/api/quote-check').replace(
+        queryParameters: {
+          'url': pointer.postUrl,
+          if (pointer.hash != null) 'hash': pointer.hash!,
+          if (me != null) 'quoter': me.toLowerCase(),
+          'kind': kind,
+        },
+      );
+      final r = await http.get(uri).timeout(const Duration(seconds: 6));
+      if (r.statusCode != 200) return false;
+      final body = jsonDecode(r.body);
+      return body is Map && body['allowed'] == true;
+    } catch (e) {
+      Log.w(_tag, 'quoteCheck ${pointer.url}: $e');
+      return false;
+    }
+  }
+
+  /// The post a `quote` or `in_reply_to` points at, read from its own
+  /// server and checked against the pointer (spec § Quotes and reposts):
+  /// a signed pointer's hash must be the post's current hash or in its
+  /// `prev_hashes`, else the answer is `QUOTE_MISMATCH` and the reader
+  /// shows nothing of it. A gated or missing original answers as any read
+  /// does (401, 402, 404): "not available".
+  static Future<FeedServerApiResponse<Post>> getQuotedPost(
+      PostPointer pointer) async {
+    final resp = await getPostByUrl(pointer.postUrl);
+    final post = resp.data;
+    if (post == null) return resp;
+    final hash = pointer.hash;
+    if (hash == null) {
+      // An unsigned original is quoted by its address alone. A signed one
+      // must be bound by its hash.
+      if (!post.isSigned) return resp;
+    } else if (hashAcceptedBy(post.signedObject ?? '', hash)) {
+      return resp;
+    }
+    return FeedServerApiResponse.error({
+      'code': 'QUOTE_MISMATCH',
+      'message': 'The post at ${pointer.url} is not the one that was quoted'
+    });
+  }
+
   /// Reads one post from its own permalink ([Post.url],
   /// `<server>/api/<owner>/channels/<slug>/posts/<uid>`). The server is the
   /// URL's own host, never the reader's SSP, and the owner segment is used
@@ -1103,7 +1156,13 @@ extension PublicOSChannels on PublicOS {
   /// (images and videos, each with width, height and sha256), [supportMedia]
   /// (any type, each with sha256), [audio], [sensitive] (the author's rating
   /// for this post; null = the channel's). A post needs at least one of
-  /// title, text, media, audio or link.
+  /// title, text, media, audio, link or [quote].
+  ///
+  /// [quote] (signed) points at another post ([PostPointer.of]). With
+  /// content it is a quote; alone it is a repost. [inReplyTo] is the same
+  /// pointer for a reply, which needs content of its own. The server asks
+  /// the original's server before it accepts either ([quoteCheck] asks
+  /// the same question first, so nobody writes a post that is refused).
   ///
   /// Settings (not signed): [commentPolicy] / [reactionPolicy] ('open' |
   /// 'closed'), [requireVerifiedComments] / [requireVerifiedReactions],
@@ -1129,6 +1188,8 @@ extension PublicOSChannels on PublicOS {
     String? language,
     List<String>? tags,
     bool mediaPost = false,
+    PostPointer? quote,
+    PostPointer? inReplyTo,
     String? publishedAt,
     String? uid,
     String? serverAddress,
@@ -1163,6 +1224,8 @@ extension PublicOSChannels on PublicOS {
         supportMedia: supportMedia,
         audio: audio,
         sensitive: sensitive,
+        quote: quote,
+        inReplyTo: inReplyTo,
       );
       final signed = _signV1Post(
         content: content,

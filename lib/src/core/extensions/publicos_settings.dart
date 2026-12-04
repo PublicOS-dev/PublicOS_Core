@@ -6,7 +6,6 @@ import 'package:flutter/foundation.dart' show ValueNotifier;
 import 'package:publicos_core/src/core/extensions/publicos_contacts.dart';
 import 'package:publicos_core/src/core/extensions/publicos_feed_lists.dart';
 import 'package:publicos_core/src/core/extensions/publicos_ssp.dart';
-import 'package:publicos_core/src/utils/settings_file_codec.dart';
 import 'package:publicos_core/src/utils/settings_sync_run.dart';
 import 'package:wallet/wallet.dart' show EthereumAddress;
 import 'package:publicos_core/src/core/core.dart';
@@ -573,7 +572,32 @@ extension PublicOSSettings on PublicOS {
   static void startSettingsSync() {
     _syncTimer?.cancel();
     _syncTimer = Timer.periodic(_syncEvery, (_) => syncSettingsNow());
-    unawaited(syncSettingsNow());
+    unawaited(_turnOnIfAccountSyncs().then((_) => syncSettingsNow()));
+  }
+
+  /// A device where the switch was never touched (a fresh install, a device
+  /// just added to the account) turns the sync on by itself when the account
+  /// already keeps a settings file on its SSP, so the lists and bookmarks
+  /// arrive without a visit to the settings screen. A device whose user
+  /// turned the switch off has a stored choice and is left alone. With no
+  /// file on the server, or no answer, nothing is stored and the next login
+  /// asks again.
+  static Future<void> _turnOnIfAccountSyncs() async {
+    final session = PublicOS.sessionBlockchainAddress;
+    if (session == null || !PublicOS.isAuthenticated) return;
+    try {
+      final database = PublicOS.database;
+      if (await database.getSettingsSyncState(session) != null) return;
+      final res = await PublicOSSsp.listPedia(kind: 'settings');
+      if (!res.success || res.data == null || res.data!.files.isEmpty) return;
+      if (PublicOS.sessionBlockchainAddress != session) return;
+      final state = SettingsSyncMemory(enabled: true);
+      await state.save(database, session);
+      Log.i(_tag, '[SETTINGS-SYNC] on by itself: the account has a settings '
+          'file and this device never chose');
+    } catch (e) {
+      Log.w(_tag, '[SETTINGS-SYNC] could not check for a settings file: $e');
+    }
   }
 
   /// Called by Core at logout.

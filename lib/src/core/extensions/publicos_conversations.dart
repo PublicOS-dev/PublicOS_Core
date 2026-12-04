@@ -363,6 +363,20 @@ extension PublicOSConversations on PublicOS {
     }
   }
 
+  /// Write a conversation's consent (`allowed` / `denied` / `unknown`) and
+  /// keep its push in step: blocking stops this installation's push for it,
+  /// allowing it puts the push back. Every block / unblock in the apps goes
+  /// through here. Throws when the consent write fails; the push half is
+  /// fire-and-forget.
+  static Future<void> setConversationConsent(String topic, String state) async {
+    await PublicOS.xmtpClient!.setConversationConsentState(topic, state);
+    if (state == 'denied') {
+      unawaited(PublicOSPush.unsubscribeConversations([topic]));
+    } else if (state == 'allowed') {
+      unawaited(PublicOSPush.subscribeNewConversation(topic));
+    }
+  }
+
   // ==========================================================================
   // XMTP SYNC (conversation-scoped)
   // ==========================================================================
@@ -577,6 +591,10 @@ extension PublicOSConversations on PublicOS {
       if (obj is IntentContent) {
         return {'__type': 'IntentContent', ...obj.toJson()};
       }
+      if (obj is A2uiContent) {
+        // Nested under `data`: its own top-level keys are free-form.
+        return {'__type': 'A2uiContent', 'data': obj.toJson()};
+      }
       if (obj is TransactionReference) {
         return {'__type': 'TransactionReference', ...obj.toJson()};
       }
@@ -630,6 +648,11 @@ extension PublicOSConversations on PublicOS {
           case 'IntentContent':
             return MapEntry(
                 key, IntentContent.fromJson(Map<String, dynamic>.from(value)));
+          case 'A2uiContent':
+            return MapEntry(
+                key,
+                A2uiContent.fromJson(
+                    Map<String, dynamic>.from(value['data'] as Map)));
           case 'TransactionReference':
             return MapEntry(
                 key,
@@ -667,7 +690,45 @@ extension PublicOSConversations on PublicOS {
     if (decodedContent is ReadReceipt) return 'readReceipt';
     if (decodedContent is ActionsContent) return 'actions';
     if (decodedContent is IntentContent) return 'intent';
+    if (decodedContent is A2uiContent) return 'a2ui';
     return 'text';
+  }
+
+  /// One line for an a2ui message, for previews and notifications: what a
+  /// person pressed, or the first words written on the surface.
+  static String a2uiPreview(A2uiContent content) {
+    if (content.isFromRenderer) {
+      for (final Map<String, dynamic> m in content.messages) {
+        final Object? action = m['action'];
+        if (action is Map && action['name'] is String) {
+          return 'Tapped: ${action['name']}';
+        }
+      }
+      return 'Tapped';
+    }
+    final texts = <String>[];
+    void walk(Object? v) {
+      if (texts.length >= 3) return;
+      if (v is Map) {
+        if (v['component'] is String) {
+          for (final String key in const ['text', 'title']) {
+            final Object? t = v[key];
+            if (t is String && t.trim().isNotEmpty) {
+              texts.add(t.trim());
+              break;
+            }
+          }
+        }
+        v.values.forEach(walk);
+      } else if (v is List) {
+        v.forEach(walk);
+      }
+    }
+
+    walk(content.messages);
+    if (texts.isEmpty) return 'Interactive message';
+    final line = texts.join(' / ');
+    return line.length > 100 ? '${line.substring(0, 100)}...' : line;
   }
 
   static String _extractBodyText(dynamic content) {
@@ -680,6 +741,7 @@ extension PublicOSConversations on PublicOS {
       return 'Tapped: ${content.metadata?['actionLabel'] as String? ?? content.actionId}';
     }
     if (content is ActionsContent) return content.description;
+    if (content is A2uiContent) return a2uiPreview(content);
     if (content is MultiRemoteAttachmentContent) return _multiAttachmentLabel(content);
     return '';
   }
@@ -868,6 +930,14 @@ extension PublicOSConversations on PublicOS {
               contentValue = encoded.hasFallback() ? encoded.fallback : '';
             }
             break;
+          case 'a2ui':
+            try {
+              contentValue = A2uiContent.fromJson(Map<String, dynamic>.from(
+                  jsonDecode(utf8.decode(encoded.content)) as Map));
+            } catch (_) {
+              contentValue = encoded.hasFallback() ? encoded.fallback : '';
+            }
+            break;
           default:
             try {
               contentValue = utf8.decode(encoded.content);
@@ -889,6 +959,11 @@ extension PublicOSConversations on PublicOS {
       } else if (originalTypeId == 'intent') {
         try {
           contentValue = IntentContent.fromJson(jsonDecode(contentValue));
+        } catch (_) {}
+      } else if (originalTypeId == 'a2ui') {
+        try {
+          contentValue = A2uiContent.fromJson(
+              Map<String, dynamic>.from(jsonDecode(contentValue) as Map));
         } catch (_) {}
       } else if (originalTypeId == 'transactionReference') {
         // Re-decode a stored receipt body into a structured object. fromJson is
@@ -2274,6 +2349,7 @@ extension PublicOSConversations on PublicOS {
           decodedContent.actionId;
       return 'Tapped: $label';
     }
+    if (decodedContent is A2uiContent) return a2uiPreview(decodedContent);
 
     // Money. Without this branch both would fall through to the text branch
     // below and render as an EMPTY notification — `body` for a non-String content type is
