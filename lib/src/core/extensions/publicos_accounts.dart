@@ -229,39 +229,41 @@ extension PublicOSAccounts on PublicOS {
         return false;
       }
 
-      // Store account private Key with new account address
-      await PublicOS.secureStorage.write(
-        key: 'account_${publicosAccountAddr}_private_key',
-        value: privateKeyStr,
-      );
-      Log.d(_tag, 'Stored private key to $publicosAccountAddr');
-
-      // Store account encryption key with new account address
-      await PublicOS.secureStorage.write(
-        key: 'account_${publicosAccountAddr}_encryption_key',
-        value: dbKeyStr,
-      );
-      Log.d(_tag, 'Stored encryption key to $publicosAccountAddr');
-
-      // Store mnemonic if available
-      if (mnemonicStr != null && mnemonicStr.isNotEmpty) {
-        await PublicOS.secureStorage.write(
-          key: 'account_${publicosAccountAddr}_mnemonic',
-          value: mnemonicStr,
-        );
-        Log.d(_tag, 'Stored mnemonic to $publicosAccountAddr');
+      // A device may already hold a key of this account. It is kept under
+      // its own address before the account's slots take the new one; if it
+      // is there and cannot be kept, the link stops and nothing is written.
+      final had = await PublicOS.secureStorage
+          .read(key: 'account_${publicosAccountAddr}_private_key');
+      if (had != null &&
+          had.isNotEmpty &&
+          await _keepActiveSession(publicosAccountAddr) == null) {
+        Log.e(_tag, 'The key already here for $publicosAccountAddr could not be kept');
+        return false;
       }
+      if (await _keepSession(
+            account: publicosAccountAddr,
+            privateKey: privateKeyStr,
+            dbKey: dbKeyStr,
+            phrase: mnemonicStr,
+            displayName: publicosDisplayName,
+          ) ==
+          null) {
+        Log.e(_tag, 'The new key could not be kept');
+        return false;
+      }
+      await _putInAccountSlots(
+        account: publicosAccountAddr,
+        session: sessionHex,
+        privateKey: privateKeyStr,
+        dbKey: dbKeyStr,
+        phrase: mnemonicStr,
+      );
+      Log.d(_tag, 'Stored the key to $publicosAccountAddr');
 
       // OsuxDisplayName_Stored
       await PublicOS.secureStorage.write(
         key: 'account_${publicosAccountAddr}_displayName',
         value: publicosDisplayName,
-      );
-
-      // OsuxDisplayName_Stored
-      await PublicOS.secureStorage.write(
-        key: 'account_${publicosAccountAddr}_sessionAddress',
-        value: sessionHex,
       );
 
       Log.d(_tag, 'Stored publicosAddress for $publicosDisplayName');
@@ -275,6 +277,7 @@ extension PublicOSAccounts on PublicOS {
       // Delete temporary account
       await PublicOS.secureStorage.delete(key: 'account_temporaryAccount_private_key');
       await PublicOS.secureStorage.delete(key: 'account_temporaryAccount_encryption_key');
+      await PublicOS.secureStorage.delete(key: 'account_temporaryAccount_mnemonic');
       await PublicOS.secureStorage.delete(key: 'temporaryAccountSessionAddress');
       await PublicOS.secureStorage.delete(key: 'account_temporaryAccount_signed_claim');
 
@@ -405,6 +408,13 @@ extension PublicOSAccounts on PublicOS {
             'restoreSession: profile refresh failed, keeping stored row: $e');
       }
       PublicOS.myPublicosAddress = publicosAccountAddressToLoad.eip55With0x;
+      // The key this account opened with is kept under its own address
+      // (a copy; see THE KEYS OF AN ACCOUNT KEPT ON THIS DEVICE).
+      try {
+        await _keepActiveSession(publicosAccountAddressToLoad.eip55With0x);
+      } catch (e) {
+        Log.w(_tag, 'restoreSession: keeping the key failed: $e');
+      }
       Log.i(_tag, 'Session restored, contact saved to DB');
 
       // Feed lists were the last table scoped by ACCOUNT while every other
@@ -472,6 +482,265 @@ extension PublicOSAccounts on PublicOS {
     }
   }
 
+  // ==========================================================================
+  // THE KEYS OF AN ACCOUNT KEPT ON THIS DEVICE
+  // ==========================================================================
+  //
+  // The `account_<account>_*` slots hold ONE key per account: the one the
+  // account opens with. Every key this device has ever held for an account is
+  // also kept under `stored_session_<session>_*`, named by the key's own
+  // address, so a second key of the same account no longer takes the place
+  // of the first. Choosing a key ([selectStoredSession]) copies it from there
+  // into the account's slots; nothing that reads those slots changed.
+  //
+  // Keeping is a copy and never a move: the account's slots are left as they
+  // are, and a copy is used only after the key in it is seen to give the
+  // address it is filed under.
+
+  static const _keptPrefix = 'stored_session_';
+
+  static String _kept(String session, String field) =>
+      '$_keptPrefix${session.toLowerCase()}_$field';
+
+  /// The address of a private key in its stored form, lowercase, or null
+  /// when it cannot be read.
+  static String? _addressOfStoredKey(String? stored) {
+    if (stored == null || stored.isEmpty) return null;
+    try {
+      return EthPrivateKey.fromHex(utf8.decode(base64Decode(stored)))
+          .address
+          .eip55With0x
+          .toLowerCase();
+    } catch (_) {
+      return null;
+    }
+  }
+
+  /// Whether [phrase] is the recovery phrase of the key at [session].
+  static bool _phraseGives(String? phrase, String session) {
+    if (phrase == null || phrase.trim().isEmpty) return false;
+    try {
+      final info = PublicOSKeychain.deriveKeyFromMnemonic(
+          phrase.trim().split(RegExp(r'\s+')));
+      return (info['address'] as String).toLowerCase() ==
+          session.toLowerCase();
+    } catch (_) {
+      return false;
+    }
+  }
+
+  /// Keep one key. Returns its session address (lowercase), or null when
+  /// the key cannot be read; nothing is written then. The address comes from
+  /// the key itself, never from a stored label. A phrase that does not give
+  /// this key is not filed as its phrase: it is kept apart, under
+  /// `phrase_unmatched`, so that no phrase is ever dropped.
+  static Future<String?> _keepSession({
+    required String account,
+    required String? privateKey,
+    required String? dbKey,
+    String? phrase,
+    String? displayName,
+  }) async {
+    final session = _addressOfStoredKey(privateKey);
+    if (session == null || dbKey == null || dbKey.isEmpty) return null;
+    final store = PublicOS.secureStorage;
+
+    final had = await store.read(key: _kept(session, 'private_key'));
+    if (had != privateKey) {
+      await store.write(key: _kept(session, 'private_key'), value: privateKey);
+      await store.write(key: _kept(session, 'encryption_key'), value: dbKey);
+      // Read back: a copy that did not land is not a copy.
+      final back = await store.read(key: _kept(session, 'private_key'));
+      if (_addressOfStoredKey(back) != session) {
+        Log.e(_tag, 'keepSession: copy of $session did not read back');
+        return null;
+      }
+    }
+    await store.write(key: _kept(session, 'account'), value: account);
+    if (displayName != null && displayName.isNotEmpty) {
+      await store.write(key: _kept(session, 'displayName'), value: displayName);
+    }
+    if (phrase != null && phrase.trim().isNotEmpty) {
+      if (_phraseGives(phrase, session)) {
+        await store.write(key: _kept(session, 'mnemonic'), value: phrase);
+      } else {
+        await store.write(
+            key: _kept(session, 'phrase_unmatched'), value: phrase);
+      }
+    }
+    return session;
+  }
+
+  /// Keep the key now in [account]'s slots. Safe to call any number of times.
+  static Future<String?> _keepActiveSession(String account) async {
+    final store = PublicOS.secureStorage;
+    return _keepSession(
+      account: account,
+      privateKey: await store.read(key: 'account_${account}_private_key'),
+      dbKey: await store.read(key: 'account_${account}_encryption_key'),
+      phrase: await store.read(key: 'account_${account}_mnemonic'),
+      displayName: await store.read(key: 'account_${account}_displayName'),
+    );
+  }
+
+  /// The keys of [account] held on this device: each one's session address,
+  /// whether it is the one the account opens with, and whether its recovery
+  /// phrase is here. The open one first.
+  static Future<List<({String session, bool active, bool hasPhrase})>>
+      getStoredSessions(EthereumAddress account) async {
+    final addr = account.eip55With0x;
+    final active = await _keepActiveSession(addr);
+    final all = await PublicOS.secureStorage.readAll();
+    final out = <({String session, bool active, bool hasPhrase})>[];
+    for (final e in all.entries) {
+      if (!e.key.startsWith(_keptPrefix) || !e.key.endsWith('_account')) {
+        continue;
+      }
+      if (e.value.toLowerCase() != addr.toLowerCase()) continue;
+      final session = e.key.substring(
+          _keptPrefix.length, e.key.length - '_account'.length);
+      if (_addressOfStoredKey(all[_kept(session, 'private_key')]) != session) {
+        continue;
+      }
+      out.add((
+        session: EthereumAddress.fromHex(session).eip55With0x,
+        active: session == active,
+        hasPhrase: (all[_kept(session, 'mnemonic')] ?? '').isNotEmpty,
+      ));
+    }
+    out.sort((a, b) => a.active == b.active
+        ? a.session.compareTo(b.session)
+        : (a.active ? -1 : 1));
+    return out;
+  }
+
+  /// Make [session] the key [account] opens with on this device. The key in
+  /// the account's slots is kept first, so the change can be undone the same
+  /// way. Not while that account is the one open.
+  static Future<bool> selectStoredSession(
+      EthereumAddress account, EthereumAddress session) async {
+    final addr = account.eip55With0x;
+    final want = session.eip55With0x.toLowerCase();
+    if (PublicOS.myPublicosAddress?.toLowerCase() == addr.toLowerCase()) {
+      throw Exception('Cannot change the key of the account that is open');
+    }
+    final store = PublicOS.secureStorage;
+    final priv = await store.read(key: _kept(want, 'private_key'));
+    final dbKey = await store.read(key: _kept(want, 'encryption_key'));
+    final owner = await store.read(key: _kept(want, 'account'));
+    if (_addressOfStoredKey(priv) != want ||
+        dbKey == null ||
+        owner?.toLowerCase() != addr.toLowerCase()) {
+      Log.e(_tag, 'selectStoredSession: $want is not a kept key of $addr');
+      return false;
+    }
+    final had = await store.read(key: 'account_${addr}_private_key');
+    if (had != null && had.isNotEmpty && await _keepActiveSession(addr) == null) {
+      Log.e(_tag, 'selectStoredSession: the key in place could not be kept');
+      return false;
+    }
+    await _putInAccountSlots(
+      account: addr,
+      session: EthereumAddress.fromHex(want).eip55With0x,
+      privateKey: priv!,
+      dbKey: dbKey,
+      phrase: await store.read(key: _kept(want, 'mnemonic')),
+    );
+    return true;
+  }
+
+  /// Write one key into [account]'s slots. The phrase slot always follows
+  /// the key: a key with no phrase clears it, so a phrase never sits beside
+  /// a key it does not give. Callers keep the key in place first.
+  static Future<void> _putInAccountSlots({
+    required String account,
+    required String session,
+    required String privateKey,
+    required String dbKey,
+    required String? phrase,
+  }) async {
+    final store = PublicOS.secureStorage;
+    await store.write(key: 'account_${account}_private_key', value: privateKey);
+    await store.write(key: 'account_${account}_encryption_key', value: dbKey);
+    if (phrase != null && phrase.isNotEmpty) {
+      await store.write(key: 'account_${account}_mnemonic', value: phrase);
+    } else {
+      await store.delete(key: 'account_${account}_mnemonic');
+    }
+    await store.write(key: 'account_${account}_sessionAddress', value: session);
+    await store.write(
+        key: 'selected_publicos_SessionAddress_$account', value: session);
+  }
+
+  /// Remove one key of [account] from this device, with what the device
+  /// holds under it (its chats' keys, its servers, its rows). Not the key
+  /// the account opens with: choose another first, or remove the account.
+  /// The chain is untouched: the key stays a session of the account.
+  static Future<bool> deleteStoredSession(
+      EthereumAddress account, EthereumAddress session) async {
+    final addr = account.eip55With0x;
+    final gone = session.eip55With0x.toLowerCase();
+    if (await _keepActiveSession(addr) == gone) {
+      throw Exception('Cannot remove the key the account opens with');
+    }
+    final owner = await PublicOS.secureStorage.read(key: _kept(gone, 'account'));
+    if (owner?.toLowerCase() != addr.toLowerCase()) return false;
+    await _forgetSession(gone);
+    return true;
+  }
+
+  /// Delete every secret named by [session] and every row scoped to it.
+  static Future<int> _forgetSession(String session) async {
+    final lower = session.toLowerCase();
+    if (lower.isEmpty) return 0;
+    final all = await PublicOS.secureStorage.readAll();
+    var n = 0;
+    for (final key in all.keys.toList()) {
+      if (key.toLowerCase().contains(lower)) {
+        await PublicOS.secureStorage.delete(key: key);
+        n++;
+      }
+    }
+    final db = PublicOS.database;
+    // Rows carry the address as it was stored at sign-in.
+    for (final scope in {session, lower, EthereumAddress.fromHex(lower).eip55With0x}) {
+      await db.transaction(() async {
+        await (db.delete(db.messages)
+              ..where((m) => m.sessionAddress.equals(scope)))
+            .go();
+        await (db.delete(db.contacts)
+              ..where((c) => c.sessionAddress.equals(scope)))
+            .go();
+        await (db.delete(db.conversations)
+              ..where((c) => c.sessionAddress.equals(scope)))
+            .go();
+        await (db.delete(db.settings)
+              ..where((s) => s.sessionAddress.equals(scope)))
+            .go();
+        await (db.delete(db.feedServers)
+              ..where((f) => f.sessionAddress.equals(scope)))
+            .go();
+        await (db.delete(db.rpcServers)
+              ..where((r) => r.sessionAddress.equals(scope)))
+            .go();
+        // ListFeeds rows cascade-delete via their FK to FeedLists.
+        await (db.delete(db.feedLists)
+              ..where((l) => l.sessionAddress.equals(scope)))
+            .go();
+        await (db.delete(db.bookmarkedApps)
+              ..where((a) => a.sessionAddress.equals(scope)))
+            .go();
+        await (db.delete(db.bookmarkedPosts)
+              ..where((p) => p.sessionAddress.equals(scope)))
+            .go();
+        await (db.delete(db.quotedPostCache)
+              ..where((q) => q.sessionAddress.equals(scope)))
+            .go();
+      });
+    }
+    return n;
+  }
+
   /// Delete an account and every secret + DB row tied to it on this device.
   ///
   /// Removes:
@@ -509,32 +778,33 @@ extension PublicOSAccounts on PublicOS {
     try {
       Log.d(_tag, 'Deleting account: $addressHex');
 
-      // Resolve the session (signing) address tied to this account so we can
-      // also wipe XMTP/keychain/RPC entries that are keyed by it.
-      final sessionAddress = await PublicOS.secureStorage.read(
+      // Every key of this account on the device, the one in its slots and
+      // the kept ones: each goes with what the device holds under it.
+      final sessions = <String>{};
+      final slotSession = await PublicOS.secureStorage.read(
         key: 'account_${addressHex}_sessionAddress',
       );
-      final sessionLower = sessionAddress?.toLowerCase();
-
-      // Wipe every secure-storage key that mentions either the publicos
-      // address or the session address. Substring match (case-insensitive)
-      // catches every prefix variant — present and future.
+      if (slotSession != null && slotSession.isNotEmpty) {
+        sessions.add(slotSession.toLowerCase());
+      }
       final allSecrets = await PublicOS.secureStorage.readAll();
+      for (final e in allSecrets.entries) {
+        if (e.key.startsWith(_keptPrefix) &&
+            e.key.endsWith('_account') &&
+            e.value.toLowerCase() == addressLower) {
+          sessions.add(e.key.substring(
+              _keptPrefix.length, e.key.length - '_account'.length));
+        }
+      }
       final keysToDelete = <String>{};
       for (final key in allSecrets.keys) {
-        final keyLower = key.toLowerCase();
-        if (keyLower.contains(addressLower)) {
-          keysToDelete.add(key);
-          continue;
-        }
-        if (sessionLower != null &&
-            sessionLower.isNotEmpty &&
-            keyLower.contains(sessionLower)) {
-          keysToDelete.add(key);
-        }
+        if (key.toLowerCase().contains(addressLower)) keysToDelete.add(key);
       }
       for (final key in keysToDelete) {
         await PublicOS.secureStorage.delete(key: key);
+      }
+      for (final session in sessions) {
+        await _forgetSession(session);
       }
 
       // If this account was the last selected one, clear that pointer so the
@@ -546,42 +816,6 @@ extension PublicOSAccounts on PublicOS {
         await PublicOS.secureStorage.delete(
           key: 'selected_publicos_AccountAddress',
         );
-      }
-
-      // Scrub DB rows scoped to the session address. Every per-account drift
-      // table uses sessionAddress as its tenancy column.
-      if (sessionAddress != null && sessionAddress.isNotEmpty) {
-        final db = PublicOS.database;
-        await db.transaction(() async {
-          await (db.delete(db.messages)
-                ..where((m) => m.sessionAddress.equals(sessionAddress)))
-              .go();
-          await (db.delete(db.contacts)
-                ..where((c) => c.sessionAddress.equals(sessionAddress)))
-              .go();
-          await (db.delete(db.conversations)
-                ..where((c) => c.sessionAddress.equals(sessionAddress)))
-              .go();
-          await (db.delete(db.settings)
-                ..where((s) => s.sessionAddress.equals(sessionAddress)))
-              .go();
-          await (db.delete(db.feedServers)
-                ..where((f) => f.sessionAddress.equals(sessionAddress)))
-              .go();
-          await (db.delete(db.rpcServers)
-                ..where((r) => r.sessionAddress.equals(sessionAddress)))
-              .go();
-          // ListFeeds rows cascade-delete via their FK to FeedLists.
-          await (db.delete(db.feedLists)
-                ..where((l) => l.sessionAddress.equals(sessionAddress)))
-              .go();
-          await (db.delete(db.bookmarkedApps)
-                ..where((a) => a.sessionAddress.equals(sessionAddress)))
-              .go();
-          await (db.delete(db.bookmarkedPosts)
-                ..where((p) => p.sessionAddress.equals(sessionAddress)))
-              .go();
-        });
       }
 
       Log.d(

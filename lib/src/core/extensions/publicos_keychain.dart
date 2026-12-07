@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 import 'dart:math';
@@ -5,6 +6,7 @@ import 'dart:typed_data';
 import 'package:flutter/material.dart';
 import 'package:publicos_core/src/core/core.dart';
 import 'package:publicos_core/src/core/extensions/publicos_ssp.dart';
+import 'package:publicos_core/src/core/extensions/publicos_xmtp.dart';
 import 'package:publicos_core/src/models/feed_server/feed_server_models.dart';
 import 'package:publicos_core/src/utils/chat_backup_codec.dart';
 import 'package:publicos_core/src/utils/log.dart';
@@ -1345,7 +1347,19 @@ extension PublicOSKeychain on PublicOS {
 
     await _mergeMetadata(userAddress, label, {'inboxId': PublicOS.clientXmtpInboxId});
     await setXmtpSelectedKey(userAddress, label);
+    _askOtherDevicesForHistory('SETUP-FRESH');
     Log.i(_tag, '[SETUP-FRESH] DONE for "$label" — inbox ${PublicOS.clientXmtpInboxId}');
+  }
+
+  /// Asks this account's other devices for their message history, once the
+  /// message client is open on a new or restored setup. The message library
+  /// stopped doing this by itself in SDK 4.10, so we ask here: after a fresh
+  /// setup and after a restore (from a file or from the SSP). Not awaited and
+  /// never fails the setup: the Sync history button on the inbox page is the
+  /// retry.
+  static void _askOtherDevicesForHistory(String from) {
+    unawaited(PublicOSXmtp.sendSyncRequest().then(
+        (ok) => Log.i(_tag, '[$from] history asked from other devices: $ok')));
   }
 
   /// Set up messaging for a key by RESTORING a raw database backup: places the
@@ -1445,6 +1459,7 @@ extension PublicOSKeychain on PublicOS {
 
     await _mergeMetadata(userAddress, label, {'inboxId': PublicOS.clientXmtpInboxId});
     await setXmtpSelectedKey(userAddress, label);
+    _askOtherDevicesForHistory('RESTORE');
     Log.i(_tag, '[RESTORE] DONE for "$label" — inbox ${PublicOS.clientXmtpInboxId}');
   }
 

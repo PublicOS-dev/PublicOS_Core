@@ -340,6 +340,41 @@ class FeedCache extends Table {
       ];
 }
 
+/// The originals behind `quote` and `in_reply_to` pointers, one row per
+/// post address and session. A repost or a quote shows another post, read
+/// from that post's own server; this is the copy kept from the last read,
+/// so the card paints at once on the next start and the read only
+/// refreshes it.
+///
+/// Its own table and not [FeedCache]: that one holds whole feed documents
+/// keyed by feed, and an original is one post, often from a feed the reader
+/// does not follow. [postJson] is the record (`Post.toJson`, as in
+/// [BookmarkedPosts]); it carries the signed object, so the pointer's hash
+/// is checked against the kept copy exactly as against a fresh one.
+class QuotedPostCache extends Table {
+  IntColumn get id => integer().autoIncrement()();
+
+  /// The post's permalink, as [PostPointer.postUrl] gives it.
+  TextColumn get postUrl => text()();
+
+  /// Per-user row, like every table of the shared file (see [FeedCache]).
+  TextColumn get sessionAddress => text()();
+
+  TextColumn get postJson => text()();
+
+  /// The single-post read's `ETag`, echoed back as `If-None-Match` so an
+  /// unchanged original revalidates with a 304.
+  TextColumn get etag => text().nullable()();
+
+  /// Last read or revalidation (ms epoch). Rows older than 7 days are swept.
+  IntColumn get fetchedAt => integer()();
+
+  @override
+  List<Set<Column>> get uniqueKeys => [
+        {postUrl, sessionAddress}
+      ];
+}
+
 /// Attachment cache table - caches remote attachments
 class AttachmentCache extends Table {
   TextColumn get contentDigest => text()();
@@ -819,6 +854,7 @@ CREATE TABLE IF NOT EXISTS used_nft_avatars (
   FeedLists,
   ListFeeds,
   FeedCache,
+  QuotedPostCache,
   AttachmentCache,
   BookmarkedApps,
   BookmarkedPosts,
@@ -839,7 +875,7 @@ class AppDatabase extends _$AppDatabase {
   AppDatabase([QueryExecutor? executor]) : super(executor ?? _openConnection());
 
   @override
-  int get schemaVersion => 39;
+  int get schemaVersion => 40;
 
   /// A new id for a list across devices: 16 random bytes as 32 hex.
   static String newSyncId() {
@@ -1590,6 +1626,17 @@ class AppDatabase extends _$AppDatabase {
                 debugPrint(
                     'AppDatabase: v39 — contacts.last_interacted_at added');
               }
+            }
+            if (from < 40) {
+              // The kept originals of quotes and reposts.
+              // Guarded like v38: a file created in this run has the table.
+              final has = (await m.database
+                      .customSelect(
+                          "SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'quoted_post_cache'")
+                      .get())
+                  .isNotEmpty;
+              if (!has) await m.createTable(quotedPostCache);
+              debugPrint('AppDatabase: v40 — quoted post cache');
             }
           });
         },
@@ -3290,6 +3337,70 @@ class AppDatabase extends _$AppDatabase {
     final end = json.indexOf('"', start);
     if (end == -1) return null;
     return json.substring(start, end);
+  }
+
+  // ===========================================================================
+  // QUOTED POST CACHE QUERIES
+  // ===========================================================================
+
+  /// The kept copy of the post at [postUrl] for this session, or null.
+  Future<QuotedPostCacheData?> getQuotedPostRow(
+      String postUrl, String sessionAddr) {
+    return (select(quotedPostCache)
+          ..where((q) =>
+              q.postUrl.equals(postUrl) & q.sessionAddress.equals(sessionAddr)))
+        .getSingleOrNull();
+  }
+
+  /// Keep (or replace) the copy of the post at [postUrl].
+  Future<void> upsertQuotedPost({
+    required String postUrl,
+    required String sessionAddr,
+    required String postJson,
+    String? etag,
+  }) async {
+    final row = QuotedPostCacheCompanion.insert(
+      postUrl: postUrl,
+      sessionAddress: sessionAddr,
+      postJson: postJson,
+      etag: Value(etag),
+      fetchedAt: DateTime.now().millisecondsSinceEpoch,
+    );
+    await into(quotedPostCache).insert(
+      row,
+      onConflict: DoUpdate(
+        (old) => row,
+        target: [quotedPostCache.postUrl, quotedPostCache.sessionAddress],
+      ),
+    );
+  }
+
+  /// The original answered "unchanged": the kept copy is good for another
+  /// 7 days.
+  Future<void> touchQuotedPost(String postUrl, String sessionAddr) async {
+    await (update(quotedPostCache)
+          ..where((q) =>
+              q.postUrl.equals(postUrl) & q.sessionAddress.equals(sessionAddr)))
+        .write(QuotedPostCacheCompanion(
+            fetchedAt: Value(DateTime.now().millisecondsSinceEpoch)));
+  }
+
+  Future<int> deleteQuotedPost(String postUrl, String sessionAddr) {
+    return (delete(quotedPostCache)
+          ..where((q) =>
+              q.postUrl.equals(postUrl) & q.sessionAddress.equals(sessionAddr)))
+        .go();
+  }
+
+  /// Evict copies not read within [maxAge], as [evictStaleFeedCache] does
+  /// for feeds.
+  Future<int> evictStaleQuotedPosts({
+    Duration maxAge = const Duration(days: 7),
+  }) async {
+    final cutoff = DateTime.now().subtract(maxAge).millisecondsSinceEpoch;
+    return (delete(quotedPostCache)
+          ..where((q) => q.fetchedAt.isSmallerThanValue(cutoff)))
+        .go();
   }
 
   // ===========================================================================

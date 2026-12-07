@@ -161,4 +161,4 @@ export 'package:wallet/wallet.dart' show EthereumAddress, EthPrivateKey;
 export 'package:xmtp_plugin/codecs.dart'
     show Reaction, ReactionAction, Reply, AttachmentContent, RemoteAttachmentContent, RemoteAttachmentCodec, MultiRemoteAttachmentContent, ReadReceipt, ContentType, GroupUpdated, ActionsContent, IntentContent, ActionsCodec, IntentCodec, A2uiContent, A2uiCodec, TransactionReference, TransactionMetadata, WalletSendCalls, WalletCall, WalletCallMetadata;
 export 'package:xmtp_plugin/xmtp_plugin.dart' show BackupElement, ArchiveMetadata;
-export 'src/utils/a2ui_chat_surfaces.dart' show A2uiChatSurfaces, A2uiChatItem;
+export 'src/utils/a2ui_chat_surfaces.dart' show A2uiChatSurfaces, A2uiChatItem, A2uiPopOutLayer, A2uiStrings, A2uiStyle;

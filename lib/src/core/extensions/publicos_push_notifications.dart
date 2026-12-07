@@ -3,7 +3,10 @@ import 'dart:convert';
 import 'dart:typed_data';
 
 import 'package:flutter_secure_storage/flutter_secure_storage.dart';
+import 'package:flutter_local_notifications/flutter_local_notifications.dart'
+    hide Message;
 import 'package:http/http.dart' as http;
+import 'package:shared_preferences/shared_preferences.dart';
 import 'package:web3dart/web3dart.dart' show EthPrivateKey;
 import 'package:xmtp_plugin/xmtp_plugin.dart';
 import 'package:xmtp_plugin/codecs.dart';
@@ -251,6 +254,12 @@ extension PublicOSPush on PublicOS {
 
     final topic = data['topic'] as String?;
     final encryptedB64 = data['encryptedMessage'] as String?;
+    // The message was too big to ride in the push (an inline attachment): the
+    // server sent the topic alone. Fetch what is new in that conversation.
+    if (topic != null && encryptedB64 == null && data['oversize'] == '1') {
+      await _handleBodylessPush(client, topic);
+      return;
+    }
     if (topic == null || encryptedB64 == null) {
       Log.w(_tag, 'handleIncomingPush: missing topic or encryptedMessage');
       return;
@@ -265,13 +274,16 @@ extension PublicOSPush on PublicOS {
     }
 
     try {
+      PublicOS.fgTrail('push: decode begin (${bytes.length} bytes)');
       final welcomeTopic = await client.getWelcomeTopic();
       if (topic == welcomeTopic) {
         await _handleWelcomePush(client, bytes);
       } else {
         await _handleConversationPush(client, topic, bytes);
       }
+      PublicOS.fgTrail('push: decode and show done');
     } catch (e) {
+      PublicOS.fgTrail('push: decode FAILED: $e');
       // A push for a chat this device has not pulled yet (typical right after a
       // reinstall or on a second device): pull the chat list once, then retry
       // the decrypt, so the notification shows the real sender and text.
@@ -308,6 +320,85 @@ extension PublicOSPush on PublicOS {
         messagePreview: 'New message',
         conversationTopic: topic,
       );
+    }
+  }
+
+  /// A push that names a conversation and carries no message (`oversize`):
+  /// pull the conversation and announce its newest message from someone else.
+  /// The id of the last one announced this way is kept per topic, so the same
+  /// message is not announced twice. When the pull fails or finds nothing, a
+  /// plain "New message" is shown: the person is told either way.
+  static Future<void> _handleBodylessPush(XmtpPlugin client, String topic) async {
+    if (isWelcomeTopic(topic)) {
+      unawaited(client
+          .syncAll(consentStates: const ['allowed', 'unknown'])
+          .timeout(const Duration(seconds: 15))
+          .then((_) {}, onError: (_) {}));
+      return;
+    }
+    try {
+      final since = DateTime.now().subtract(const Duration(minutes: 5));
+      final messages = await client
+          .getMessagesAfterDateByTopic(topic, since)
+          .timeout(const Duration(seconds: 20));
+      final myInboxId = await client.getClientInboxId();
+      Map<String, dynamic>? newest;
+      for (final msg in messages) {
+        final sender = msg['senderInboxId'] as String?;
+        if (sender == null || sender == myInboxId) continue;
+        final content = msg['decodedContent'];
+        if (content is ReadReceipt || content is GroupUpdated) continue;
+        if (newest == null ||
+            (msg['sent'] as int? ?? 0) >= (newest['sent'] as int? ?? 0)) {
+          newest = msg;
+        }
+      }
+      if (newest != null) {
+        final prefs = await SharedPreferences.getInstance();
+        final key = 'push_bodyless_last_$topic';
+        final id = newest['id']?.toString();
+        if (id != null && prefs.getString(key) == id) return;
+        await _renderMessage(topic, newest);
+        if (id != null) await prefs.setString(key, id);
+        return;
+      }
+    } catch (e) {
+      Log.w(_tag, 'bodyless push: could not fetch $topic: $e');
+    }
+    await showFallbackNotification(topic);
+  }
+
+  /// A notification that needs nothing but the topic: "New message", in the
+  /// conversation's own slot, so a tap opens it and the real line replaces it
+  /// when it comes. For a push whose text could not be read: too big to
+  /// carry, or the message client was not ready in time. Sets up the
+  /// notifications plugin itself, because the caller may have no client yet.
+  static Future<void> showFallbackNotification(String topic) async {
+    if (topic.isEmpty || isWelcomeTopic(topic)) return;
+    try {
+      if (!PublicOS.notificationsInitialized ||
+          PublicOS.notificationsPlugin == null) {
+        final notifications = FlutterLocalNotificationsPlugin();
+        const darwin = DarwinInitializationSettings();
+        await notifications.initialize(
+          settings: const InitializationSettings(
+            android: AndroidInitializationSettings('@mipmap/ic_launcher'),
+            iOS: darwin,
+            macOS: darwin,
+          ),
+        );
+        PublicOS.notificationsPlugin = notifications;
+        PublicOS.notificationsInitialized = true;
+      }
+      await PublicOSConversations.showMessageNotification(
+        senderName: 'PublicOS',
+        messagePreview: 'New message',
+        conversationTopic: topic,
+        bypassSettingsGate: true,
+        placeholder: true,
+      );
+    } catch (e) {
+      Log.e(_tag, 'showFallbackNotification failed for $topic: $e');
     }
   }
 
@@ -387,6 +478,12 @@ extension PublicOSPush on PublicOS {
     final senderInboxId = msg['senderInboxId'] as String?;
     final body = msg['body'] as String?;
     final decodedContent = msg['decodedContent'];
+    // When it was sent (epoch ms from the plugin): the notification line's
+    // time, and what orders the lines of a burst.
+    final sent = msg['sent'];
+    final sentAt = sent is int
+        ? DateTime.fromMillisecondsSinceEpoch(sent)
+        : (sent is DateTime ? sent : null);
 
     // Don't notify for content types that carry no user-visible message
     // (read receipts, group metadata updates) or for un-reactions — mirrors
@@ -426,6 +523,7 @@ extension PublicOSPush on PublicOS {
         senderName: 'Someone',
         messagePreview: messagePreview,
         conversationTopic: topic,
+        sentAt: sentAt,
       );
       return;
     }
@@ -446,6 +544,7 @@ extension PublicOSPush on PublicOS {
       avatarUrl: id.avatarUrl,
       groupName: id.groupName,
       senderInboxId: senderInboxId,
+      sentAt: sentAt,
     );
   }
 

@@ -1388,6 +1388,7 @@ class PublicOS {
 
   static Future<BgIsolateHandles?> _buildBackgroundIsolate() async {
     WidgetsFlutterBinding.ensureInitialized();
+    fgTrail('push: isolate build begin');
     const secureStorage = FlutterSecureStorage();
 
     final lastUserAddress =
@@ -1416,6 +1417,7 @@ class PublicOS {
     if (cached != null) {
       if (_bgReadyKey == bgReadyKey) {
         Log.d('Core', 'BG isolate already ready — reusing XMTP client + DB');
+        fgTrail('push: isolate reused');
         return cached;
       }
       Log.d('Core', 'BG isolate account changed — closing old client + DB');
@@ -1438,6 +1440,7 @@ class PublicOS {
     final dbKey = base64Decode(dbKeyB64);
 
     // XMTP client
+    fgTrail('push: keys read, message client init begin');
     final xmtpClient = XmtpPlugin();
     xmtpClient.registerCodec(TextCodec());
     xmtpClient.registerCodec(AttachmentCodec());
@@ -1458,11 +1461,13 @@ class PublicOS {
       dbDirectory: PublicOS.xmtpDbDirectory,
     );
     final myInboxId = await xmtpClient.getClientInboxId();
+    fgTrail('push: message client ready');
 
     // DB — MUST resolve via resolveDbFile() so this isolate hits the same
     // SQLite file as the main app's PublicOS.database.
     final dbFile = await AppDatabase.resolveDbFile();
     final bgDatabase = AppDatabase(NativeDatabase(dbFile));
+    fgTrail('push: db open');
 
     // Notifications plugin
     final notifications = FlutterLocalNotificationsPlugin();
@@ -1508,11 +1513,8 @@ class PublicOS {
     _bgReady = null;
     _bgReadyKey = null;
     if (r == null) return;
-    try {
-      await r.xmtpClient.closeClient();
-    } catch (e) {
-      Log.w('Core', 'BG closeClient failed (ignored): $e');
-    }
+    // The message client is not closed here: the process has one, and the app
+    // may be using it. The plugin replaces it when another identity is loaded.
     try {
       await r.database.close();
     } catch (e) {

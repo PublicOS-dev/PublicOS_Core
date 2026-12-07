@@ -1912,30 +1912,53 @@ extension PublicOSConversations on PublicOS {
   }
 
   // ==========================================================================
-  // DRAFTS (per conversation topic, SharedPreferences-backed)
+  // DRAFTS (per session, inbox and conversation topic, SharedPreferences-backed)
   // ==========================================================================
 
+  /// Unsent text, keyed `<session address>|<inbox id>|<topic>`. A draft
+  /// belongs to the session that wrote it (the house scope of every per-user
+  /// row) and to the inbox it was written from: two accounts on one device,
+  /// or two inboxes of one account, can sit in the same group, which is one
+  /// topic, and neither may see or send the other's unsent text. The map
+  /// holds every draft of the device, and each call reads the key of the
+  /// session and inbox open now, so a switch needs no reload.
   static final Map<String, String> _drafts = {};
   static final Map<String, Timer> _draftTimers = {};
-  static const _draftPrefix = 'draft_';
+  static const _draftPrefix = 'draft|';
+
+  /// The drafts of earlier versions, keyed by topic alone. Nothing says
+  /// who wrote one, so [loadDrafts] removes them.
+  static const _unscopedDraftPrefix = 'draft_';
+
+  /// The key of [topic]'s draft for the open session and inbox, or null when
+  /// either is missing.
+  static String? _draftKey(String topic) {
+    final session = PublicOS.sessionBlockchainAddress;
+    final inbox = PublicOS.clientXmtpInboxId;
+    if (session == null || session.isEmpty) return null;
+    if (inbox == null || inbox.isEmpty) return null;
+    return '${session.toLowerCase()}|$inbox|$topic';
+  }
 
   /// Load all drafts from SharedPreferences into memory. Call once at startup.
   static Future<void> loadDrafts() async {
     final prefs = await SharedPreferences.getInstance();
-    final keys = prefs.getKeys().where((k) => k.startsWith(_draftPrefix));
-    for (final key in keys) {
-      final topic = key.substring(_draftPrefix.length);
-      final value = prefs.getString(key);
-      if (value != null && value.isNotEmpty) {
-        _drafts[topic] = value;
+    for (final key in prefs.getKeys().toList()) {
+      if (key.startsWith(_unscopedDraftPrefix)) {
+        await prefs.remove(key);
+      } else if (key.startsWith(_draftPrefix)) {
+        final value = prefs.getString(key);
+        if (value != null && value.isNotEmpty) {
+          _drafts[key.substring(_draftPrefix.length)] = value;
+        }
       }
     }
     Log.d(_tag, 'Loaded ${_drafts.length} drafts');
   }
 
-  static String? getDraft(String topic) => _drafts[topic];
+  static String? getDraft(String topic) => _drafts[_draftKey(topic)];
 
-  static bool hasDraft(String topic) => _drafts.containsKey(topic);
+  static bool hasDraft(String topic) => _drafts.containsKey(_draftKey(topic));
 
   /// Save a draft (memory immediate, disk 500ms debounce).
   static void saveDraft(String topic, String text) {
@@ -1943,20 +1966,24 @@ extension PublicOSConversations on PublicOS {
       deleteDraft(topic);
       return;
     }
-    _drafts[topic] = text;
-    _draftTimers[topic]?.cancel();
-    _draftTimers[topic] = Timer(const Duration(milliseconds: 500), () async {
+    final key = _draftKey(topic);
+    if (key == null) return;
+    _drafts[key] = text;
+    _draftTimers[key]?.cancel();
+    _draftTimers[key] = Timer(const Duration(milliseconds: 500), () async {
       final prefs = await SharedPreferences.getInstance();
-      await prefs.setString('$_draftPrefix$topic', text);
+      await prefs.setString('$_draftPrefix$key', text);
     });
   }
 
   static void deleteDraft(String topic) {
-    _drafts.remove(topic);
-    _draftTimers[topic]?.cancel();
-    _draftTimers.remove(topic);
+    final key = _draftKey(topic);
+    if (key == null) return;
+    _drafts.remove(key);
+    _draftTimers[key]?.cancel();
+    _draftTimers.remove(key);
     SharedPreferences.getInstance().then((prefs) {
-      prefs.remove('$_draftPrefix$topic');
+      prefs.remove('$_draftPrefix$key');
     });
   }
 
@@ -2065,7 +2092,18 @@ extension PublicOSConversations on PublicOS {
         ? List<Map<String, dynamic>>.from(
             (jsonDecode(existing) as List).map((e) => Map<String, dynamic>.from(e as Map)))
         : <Map<String, dynamic>>[];
+    // A stand-in line ("New message", shown when the text could not be read
+    // in time) never stacks, and the next real line takes its place.
+    entries.removeWhere((e) => e['placeholder'] == true);
     entries.add(entry);
+    // Lines read in the order the messages were sent. Several pushes that
+    // land together finish in any order, so the order of arrival is not it.
+    // (List.sort is not stable; equal times keep their place by index.)
+    final order = {for (var i = 0; i < entries.length; i++) entries[i]: i};
+    entries.sort((a, b) {
+      final byTime = (a['ts'] as int).compareTo(b['ts'] as int);
+      return byTime != 0 ? byTime : order[a]!.compareTo(order[b]!);
+    });
     if (entries.length > _maxNotifHistoryPerTopic) {
       entries.removeRange(0, entries.length - _maxNotifHistoryPerTopic);
     }
@@ -2177,6 +2215,10 @@ extension PublicOSConversations on PublicOS {
     String? groupName,
     String? senderInboxId,
     bool bypassSettingsGate = false,
+    bool placeholder = false,
+    /// When the message was sent. The line takes this time, and the lines
+    /// of a conversation are kept in this order. Null = now.
+    DateTime? sentAt,
   }) async {
     if (!PublicOS.notificationsInitialized ||
         PublicOS.notificationsPlugin == null) {
@@ -2197,7 +2239,7 @@ extension PublicOSConversations on PublicOS {
       }
     }
 
-    final ts = DateTime.now();
+    final ts = sentAt ?? DateTime.now();
     final avatarPath = await _resolveCachedAvatarPath(avatarUrl);
     final senderKey = senderInboxId ?? senderName;
 
@@ -2207,6 +2249,7 @@ extension PublicOSConversations on PublicOS {
       'senderName': senderName,
       'senderKey': senderKey,
       if (avatarPath != null) 'avatarPath': avatarPath,
+      if (placeholder) 'placeholder': true,
     };
     final history = await _appendNotifHistoryEntry(conversationTopic, newEntry);
 

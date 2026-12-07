@@ -1023,6 +1023,7 @@ extension PublicOSFeedLists on PublicOS {
 
       // Housekeeping. Cheap, and nothing else prunes this table.
       unawaited(PublicOS.database.evictStaleFeedCache());
+      unawaited(PublicOS.database.evictStaleQuotedPosts());
 
       Log.d(_tag,
           'refreshPostsForFeeds: ${allPosts.length} posts, $newCount new, $notModified/${feeds.length} unchanged (304)');
@@ -1294,6 +1295,7 @@ extension PublicOSFeedLists on PublicOS {
       final newCount =
           posts.where((p) => !seenKeys.contains(_postKey(p))).length;
       unawaited(PublicOS.database.evictStaleFeedCache());
+      unawaited(PublicOS.database.evictStaleQuotedPosts());
 
       Log.d(_tag,
           'refreshPostsForFeed($feedUrl): ${posts.length} posts, $newCount new, $notModified unchanged (304)');

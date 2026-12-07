@@ -767,23 +767,91 @@ extension PublicOSChannels on PublicOS {
   /// `prev_hashes`, else the answer is `QUOTE_MISMATCH` and the reader
   /// shows nothing of it. A gated or missing original answers as any read
   /// does (401, 402, 404): "not available".
+  ///
+  /// The answer is kept on this device ([getCachedQuotedPost] reads it), and
+  /// the kept copy's validator goes with the request, so an unchanged
+  /// original costs a 304. A copy the server no longer stands behind (gone,
+  /// gated, or no longer the post that was quoted) is dropped.
   static Future<FeedServerApiResponse<Post>> getQuotedPost(
       PostPointer pointer) async {
-    final resp = await getPostByUrl(pointer.postUrl);
+    final scope = PublicOS.sessionBlockchainAddress;
+    final kept = scope == null ? null : await _keptQuotedPost(pointer, scope);
+    final resp = await getPostByUrl(pointer.postUrl, ifNoneMatch: kept?.etag);
+    if (resp.notModified && kept != null) {
+      await PublicOS.database.touchQuotedPost(pointer.postUrl, scope!);
+      return FeedServerApiResponse.success(kept.post, etag: kept.etag);
+    }
     final post = resp.data;
-    if (post == null) return resp;
-    final hash = pointer.hash;
-    if (hash == null) {
-      // An unsigned original is quoted by its address alone. A signed one
-      // must be bound by its hash.
-      if (!post.isSigned) return resp;
-    } else if (hashAcceptedBy(post.signedObject ?? '', hash)) {
+    if (post == null) {
+      // A request that never got an answer keeps the copy. Any answer from
+      // the server that is not the post (gone, gated, refused) drops it, so
+      // a post the reader may no longer see is not shown from this device.
+      final code = resp.error?['code'];
+      if (scope != null &&
+          code != null &&
+          code != 'REQUEST_FAILED' &&
+          code != 'NO_SERVER') {
+        await PublicOS.database.deleteQuotedPost(pointer.postUrl, scope);
+      }
       return resp;
+    }
+    if (_quoteHolds(post, pointer)) {
+      if (scope != null) {
+        try {
+          await PublicOS.database.upsertQuotedPost(
+            postUrl: pointer.postUrl,
+            sessionAddr: scope,
+            postJson: jsonEncode(post.toJson()),
+            etag: resp.etag,
+          );
+        } catch (e) {
+          Log.w(_tag, 'getQuotedPost: could not keep ${pointer.postUrl}: $e');
+        }
+      }
+      return resp;
+    }
+    if (scope != null) {
+      await PublicOS.database.deleteQuotedPost(pointer.postUrl, scope);
     }
     return FeedServerApiResponse.error({
       'code': 'QUOTE_MISMATCH',
       'message': 'The post at ${pointer.url} is not the one that was quoted'
     });
+  }
+
+  /// The copy of [pointer]'s post kept from the last [getQuotedPost], or null.
+  /// No network. The pointer is checked against the kept copy the same way
+  /// as against a fresh one, so a copy that is not the quoted post is never
+  /// shown. The caller still runs [getQuotedPost] to refresh it.
+  static Future<Post?> getCachedQuotedPost(PostPointer pointer) async {
+    final scope = PublicOS.sessionBlockchainAddress;
+    if (scope == null) return null;
+    return (await _keptQuotedPost(pointer, scope))?.post;
+  }
+
+  static Future<({Post post, String? etag})?> _keptQuotedPost(
+      PostPointer pointer, String scope) async {
+    try {
+      final row =
+          await PublicOS.database.getQuotedPostRow(pointer.postUrl, scope);
+      if (row == null) return null;
+      final post =
+          Post.fromJson(jsonDecode(row.postJson) as Map<String, dynamic>);
+      if (!_quoteHolds(post, pointer)) return null;
+      return (post: post, etag: row.etag);
+    } catch (e) {
+      Log.w(_tag, 'kept quoted post unreadable (${pointer.postUrl}): $e');
+      return null;
+    }
+  }
+
+  /// Whether [post] is the post [pointer] quotes: a signed pointer's hash
+  /// must be the post's current hash or one of its `prev_hashes`; an
+  /// unsigned pointer only ever quotes an unsigned post.
+  static bool _quoteHolds(Post post, PostPointer pointer) {
+    final hash = pointer.hash;
+    if (hash == null) return !post.isSigned;
+    return hashAcceptedBy(post.signedObject ?? '', hash);
   }
 
   /// Reads one post from its own permalink ([Post.url],

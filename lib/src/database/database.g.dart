@@ -4982,6 +4982,360 @@ class FeedCacheCompanion extends UpdateCompanion<FeedCacheData> {
   }
 }
 
+class $QuotedPostCacheTable extends QuotedPostCache
+    with TableInfo<$QuotedPostCacheTable, QuotedPostCacheData> {
+  @override
+  final GeneratedDatabase attachedDatabase;
+  final String? _alias;
+  $QuotedPostCacheTable(this.attachedDatabase, [this._alias]);
+  static const VerificationMeta _idMeta = const VerificationMeta('id');
+  @override
+  late final GeneratedColumn<int> id = GeneratedColumn<int>(
+      'id', aliasedName, false,
+      hasAutoIncrement: true,
+      type: DriftSqlType.int,
+      requiredDuringInsert: false,
+      defaultConstraints:
+          GeneratedColumn.constraintIsAlways('PRIMARY KEY AUTOINCREMENT'));
+  static const VerificationMeta _postUrlMeta =
+      const VerificationMeta('postUrl');
+  @override
+  late final GeneratedColumn<String> postUrl = GeneratedColumn<String>(
+      'post_url', aliasedName, false,
+      type: DriftSqlType.string, requiredDuringInsert: true);
+  static const VerificationMeta _sessionAddressMeta =
+      const VerificationMeta('sessionAddress');
+  @override
+  late final GeneratedColumn<String> sessionAddress = GeneratedColumn<String>(
+      'session_address', aliasedName, false,
+      type: DriftSqlType.string, requiredDuringInsert: true);
+  static const VerificationMeta _postJsonMeta =
+      const VerificationMeta('postJson');
+  @override
+  late final GeneratedColumn<String> postJson = GeneratedColumn<String>(
+      'post_json', aliasedName, false,
+      type: DriftSqlType.string, requiredDuringInsert: true);
+  static const VerificationMeta _etagMeta = const VerificationMeta('etag');
+  @override
+  late final GeneratedColumn<String> etag = GeneratedColumn<String>(
+      'etag', aliasedName, true,
+      type: DriftSqlType.string, requiredDuringInsert: false);
+  static const VerificationMeta _fetchedAtMeta =
+      const VerificationMeta('fetchedAt');
+  @override
+  late final GeneratedColumn<int> fetchedAt = GeneratedColumn<int>(
+      'fetched_at', aliasedName, false,
+      type: DriftSqlType.int, requiredDuringInsert: true);
+  @override
+  List<GeneratedColumn> get $columns =>
+      [id, postUrl, sessionAddress, postJson, etag, fetchedAt];
+  @override
+  String get aliasedName => _alias ?? actualTableName;
+  @override
+  String get actualTableName => $name;
+  static const String $name = 'quoted_post_cache';
+  @override
+  VerificationContext validateIntegrity(
+      Insertable<QuotedPostCacheData> instance,
+      {bool isInserting = false}) {
+    final context = VerificationContext();
+    final data = instance.toColumns(true);
+    if (data.containsKey('id')) {
+      context.handle(_idMeta, id.isAcceptableOrUnknown(data['id']!, _idMeta));
+    }
+    if (data.containsKey('post_url')) {
+      context.handle(_postUrlMeta,
+          postUrl.isAcceptableOrUnknown(data['post_url']!, _postUrlMeta));
+    } else if (isInserting) {
+      context.missing(_postUrlMeta);
+    }
+    if (data.containsKey('session_address')) {
+      context.handle(
+          _sessionAddressMeta,
+          sessionAddress.isAcceptableOrUnknown(
+              data['session_address']!, _sessionAddressMeta));
+    } else if (isInserting) {
+      context.missing(_sessionAddressMeta);
+    }
+    if (data.containsKey('post_json')) {
+      context.handle(_postJsonMeta,
+          postJson.isAcceptableOrUnknown(data['post_json']!, _postJsonMeta));
+    } else if (isInserting) {
+      context.missing(_postJsonMeta);
+    }
+    if (data.containsKey('etag')) {
+      context.handle(
+          _etagMeta, etag.isAcceptableOrUnknown(data['etag']!, _etagMeta));
+    }
+    if (data.containsKey('fetched_at')) {
+      context.handle(_fetchedAtMeta,
+          fetchedAt.isAcceptableOrUnknown(data['fetched_at']!, _fetchedAtMeta));
+    } else if (isInserting) {
+      context.missing(_fetchedAtMeta);
+    }
+    return context;
+  }
+
+  @override
+  Set<GeneratedColumn> get $primaryKey => {id};
+  @override
+  List<Set<GeneratedColumn>> get uniqueKeys => [
+        {postUrl, sessionAddress},
+      ];
+  @override
+  QuotedPostCacheData map(Map<String, dynamic> data, {String? tablePrefix}) {
+    final effectivePrefix = tablePrefix != null ? '$tablePrefix.' : '';
+    return QuotedPostCacheData(
+      id: attachedDatabase.typeMapping
+          .read(DriftSqlType.int, data['${effectivePrefix}id'])!,
+      postUrl: attachedDatabase.typeMapping
+          .read(DriftSqlType.string, data['${effectivePrefix}post_url'])!,
+      sessionAddress: attachedDatabase.typeMapping.read(
+          DriftSqlType.string, data['${effectivePrefix}session_address'])!,
+      postJson: attachedDatabase.typeMapping
+          .read(DriftSqlType.string, data['${effectivePrefix}post_json'])!,
+      etag: attachedDatabase.typeMapping
+          .read(DriftSqlType.string, data['${effectivePrefix}etag']),
+      fetchedAt: attachedDatabase.typeMapping
+          .read(DriftSqlType.int, data['${effectivePrefix}fetched_at'])!,
+    );
+  }
+
+  @override
+  $QuotedPostCacheTable createAlias(String alias) {
+    return $QuotedPostCacheTable(attachedDatabase, alias);
+  }
+}
+
+class QuotedPostCacheData extends DataClass
+    implements Insertable<QuotedPostCacheData> {
+  final int id;
+
+  /// The post's permalink, as [PostPointer.postUrl] gives it.
+  final String postUrl;
+
+  /// Per-user row, like every table of the shared file (see [FeedCache]).
+  final String sessionAddress;
+  final String postJson;
+
+  /// The single-post read's `ETag`, echoed back as `If-None-Match` so an
+  /// unchanged original revalidates with a 304.
+  final String? etag;
+
+  /// Last read or revalidation (ms epoch). Rows older than 7 days are swept.
+  final int fetchedAt;
+  const QuotedPostCacheData(
+      {required this.id,
+      required this.postUrl,
+      required this.sessionAddress,
+      required this.postJson,
+      this.etag,
+      required this.fetchedAt});
+  @override
+  Map<String, Expression> toColumns(bool nullToAbsent) {
+    final map = <String, Expression>{};
+    map['id'] = Variable<int>(id);
+    map['post_url'] = Variable<String>(postUrl);
+    map['session_address'] = Variable<String>(sessionAddress);
+    map['post_json'] = Variable<String>(postJson);
+    if (!nullToAbsent || etag != null) {
+      map['etag'] = Variable<String>(etag);
+    }
+    map['fetched_at'] = Variable<int>(fetchedAt);
+    return map;
+  }
+
+  QuotedPostCacheCompanion toCompanion(bool nullToAbsent) {
+    return QuotedPostCacheCompanion(
+      id: Value(id),
+      postUrl: Value(postUrl),
+      sessionAddress: Value(sessionAddress),
+      postJson: Value(postJson),
+      etag: etag == null && nullToAbsent ? const Value.absent() : Value(etag),
+      fetchedAt: Value(fetchedAt),
+    );
+  }
+
+  factory QuotedPostCacheData.fromJson(Map<String, dynamic> json,
+      {ValueSerializer? serializer}) {
+    serializer ??= driftRuntimeOptions.defaultSerializer;
+    return QuotedPostCacheData(
+      id: serializer.fromJson<int>(json['id']),
+      postUrl: serializer.fromJson<String>(json['postUrl']),
+      sessionAddress: serializer.fromJson<String>(json['sessionAddress']),
+      postJson: serializer.fromJson<String>(json['postJson']),
+      etag: serializer.fromJson<String?>(json['etag']),
+      fetchedAt: serializer.fromJson<int>(json['fetchedAt']),
+    );
+  }
+  @override
+  Map<String, dynamic> toJson({ValueSerializer? serializer}) {
+    serializer ??= driftRuntimeOptions.defaultSerializer;
+    return <String, dynamic>{
+      'id': serializer.toJson<int>(id),
+      'postUrl': serializer.toJson<String>(postUrl),
+      'sessionAddress': serializer.toJson<String>(sessionAddress),
+      'postJson': serializer.toJson<String>(postJson),
+      'etag': serializer.toJson<String?>(etag),
+      'fetchedAt': serializer.toJson<int>(fetchedAt),
+    };
+  }
+
+  QuotedPostCacheData copyWith(
+          {int? id,
+          String? postUrl,
+          String? sessionAddress,
+          String? postJson,
+          Value<String?> etag = const Value.absent(),
+          int? fetchedAt}) =>
+      QuotedPostCacheData(
+        id: id ?? this.id,
+        postUrl: postUrl ?? this.postUrl,
+        sessionAddress: sessionAddress ?? this.sessionAddress,
+        postJson: postJson ?? this.postJson,
+        etag: etag.present ? etag.value : this.etag,
+        fetchedAt: fetchedAt ?? this.fetchedAt,
+      );
+  QuotedPostCacheData copyWithCompanion(QuotedPostCacheCompanion data) {
+    return QuotedPostCacheData(
+      id: data.id.present ? data.id.value : this.id,
+      postUrl: data.postUrl.present ? data.postUrl.value : this.postUrl,
+      sessionAddress: data.sessionAddress.present
+          ? data.sessionAddress.value
+          : this.sessionAddress,
+      postJson: data.postJson.present ? data.postJson.value : this.postJson,
+      etag: data.etag.present ? data.etag.value : this.etag,
+      fetchedAt: data.fetchedAt.present ? data.fetchedAt.value : this.fetchedAt,
+    );
+  }
+
+  @override
+  String toString() {
+    return (StringBuffer('QuotedPostCacheData(')
+          ..write('id: $id, ')
+          ..write('postUrl: $postUrl, ')
+          ..write('sessionAddress: $sessionAddress, ')
+          ..write('postJson: $postJson, ')
+          ..write('etag: $etag, ')
+          ..write('fetchedAt: $fetchedAt')
+          ..write(')'))
+        .toString();
+  }
+
+  @override
+  int get hashCode =>
+      Object.hash(id, postUrl, sessionAddress, postJson, etag, fetchedAt);
+  @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      (other is QuotedPostCacheData &&
+          other.id == this.id &&
+          other.postUrl == this.postUrl &&
+          other.sessionAddress == this.sessionAddress &&
+          other.postJson == this.postJson &&
+          other.etag == this.etag &&
+          other.fetchedAt == this.fetchedAt);
+}
+
+class QuotedPostCacheCompanion extends UpdateCompanion<QuotedPostCacheData> {
+  final Value<int> id;
+  final Value<String> postUrl;
+  final Value<String> sessionAddress;
+  final Value<String> postJson;
+  final Value<String?> etag;
+  final Value<int> fetchedAt;
+  const QuotedPostCacheCompanion({
+    this.id = const Value.absent(),
+    this.postUrl = const Value.absent(),
+    this.sessionAddress = const Value.absent(),
+    this.postJson = const Value.absent(),
+    this.etag = const Value.absent(),
+    this.fetchedAt = const Value.absent(),
+  });
+  QuotedPostCacheCompanion.insert({
+    this.id = const Value.absent(),
+    required String postUrl,
+    required String sessionAddress,
+    required String postJson,
+    this.etag = const Value.absent(),
+    required int fetchedAt,
+  })  : postUrl = Value(postUrl),
+        sessionAddress = Value(sessionAddress),
+        postJson = Value(postJson),
+        fetchedAt = Value(fetchedAt);
+  static Insertable<QuotedPostCacheData> custom({
+    Expression<int>? id,
+    Expression<String>? postUrl,
+    Expression<String>? sessionAddress,
+    Expression<String>? postJson,
+    Expression<String>? etag,
+    Expression<int>? fetchedAt,
+  }) {
+    return RawValuesInsertable({
+      if (id != null) 'id': id,
+      if (postUrl != null) 'post_url': postUrl,
+      if (sessionAddress != null) 'session_address': sessionAddress,
+      if (postJson != null) 'post_json': postJson,
+      if (etag != null) 'etag': etag,
+      if (fetchedAt != null) 'fetched_at': fetchedAt,
+    });
+  }
+
+  QuotedPostCacheCompanion copyWith(
+      {Value<int>? id,
+      Value<String>? postUrl,
+      Value<String>? sessionAddress,
+      Value<String>? postJson,
+      Value<String?>? etag,
+      Value<int>? fetchedAt}) {
+    return QuotedPostCacheCompanion(
+      id: id ?? this.id,
+      postUrl: postUrl ?? this.postUrl,
+      sessionAddress: sessionAddress ?? this.sessionAddress,
+      postJson: postJson ?? this.postJson,
+      etag: etag ?? this.etag,
+      fetchedAt: fetchedAt ?? this.fetchedAt,
+    );
+  }
+
+  @override
+  Map<String, Expression> toColumns(bool nullToAbsent) {
+    final map = <String, Expression>{};
+    if (id.present) {
+      map['id'] = Variable<int>(id.value);
+    }
+    if (postUrl.present) {
+      map['post_url'] = Variable<String>(postUrl.value);
+    }
+    if (sessionAddress.present) {
+      map['session_address'] = Variable<String>(sessionAddress.value);
+    }
+    if (postJson.present) {
+      map['post_json'] = Variable<String>(postJson.value);
+    }
+    if (etag.present) {
+      map['etag'] = Variable<String>(etag.value);
+    }
+    if (fetchedAt.present) {
+      map['fetched_at'] = Variable<int>(fetchedAt.value);
+    }
+    return map;
+  }
+
+  @override
+  String toString() {
+    return (StringBuffer('QuotedPostCacheCompanion(')
+          ..write('id: $id, ')
+          ..write('postUrl: $postUrl, ')
+          ..write('sessionAddress: $sessionAddress, ')
+          ..write('postJson: $postJson, ')
+          ..write('etag: $etag, ')
+          ..write('fetchedAt: $fetchedAt')
+          ..write(')'))
+        .toString();
+  }
+}
+
 class $AttachmentCacheTable extends AttachmentCache
     with TableInfo<$AttachmentCacheTable, AttachmentCacheData> {
   @override
@@ -10524,6 +10878,8 @@ abstract class _$AppDatabase extends GeneratedDatabase {
   late final $FeedListsTable feedLists = $FeedListsTable(this);
   late final $ListFeedsTable listFeeds = $ListFeedsTable(this);
   late final $FeedCacheTable feedCache = $FeedCacheTable(this);
+  late final $QuotedPostCacheTable quotedPostCache =
+      $QuotedPostCacheTable(this);
   late final $AttachmentCacheTable attachmentCache =
       $AttachmentCacheTable(this);
   late final $BookmarkedAppsTable bookmarkedApps = $BookmarkedAppsTable(this);
@@ -10560,6 +10916,7 @@ abstract class _$AppDatabase extends GeneratedDatabase {
         feedLists,
         listFeeds,
         feedCache,
+        quotedPostCache,
         attachmentCache,
         bookmarkedApps,
         bookmarkedPosts,
@@ -13221,6 +13578,196 @@ typedef $$FeedCacheTableProcessedTableManager = ProcessedTableManager<
       BaseReferences<_$AppDatabase, $FeedCacheTable, FeedCacheData>
     ),
     FeedCacheData,
+    PrefetchHooks Function()>;
+typedef $$QuotedPostCacheTableCreateCompanionBuilder = QuotedPostCacheCompanion
+    Function({
+  Value<int> id,
+  required String postUrl,
+  required String sessionAddress,
+  required String postJson,
+  Value<String?> etag,
+  required int fetchedAt,
+});
+typedef $$QuotedPostCacheTableUpdateCompanionBuilder = QuotedPostCacheCompanion
+    Function({
+  Value<int> id,
+  Value<String> postUrl,
+  Value<String> sessionAddress,
+  Value<String> postJson,
+  Value<String?> etag,
+  Value<int> fetchedAt,
+});
+
+class $$QuotedPostCacheTableFilterComposer
+    extends Composer<_$AppDatabase, $QuotedPostCacheTable> {
+  $$QuotedPostCacheTableFilterComposer({
+    required super.$db,
+    required super.$table,
+    super.joinBuilder,
+    super.$addJoinBuilderToRootComposer,
+    super.$removeJoinBuilderFromRootComposer,
+  });
+  ColumnFilters<int> get id => $composableBuilder(
+      column: $table.id, builder: (column) => ColumnFilters(column));
+
+  ColumnFilters<String> get postUrl => $composableBuilder(
+      column: $table.postUrl, builder: (column) => ColumnFilters(column));
+
+  ColumnFilters<String> get sessionAddress => $composableBuilder(
+      column: $table.sessionAddress,
+      builder: (column) => ColumnFilters(column));
+
+  ColumnFilters<String> get postJson => $composableBuilder(
+      column: $table.postJson, builder: (column) => ColumnFilters(column));
+
+  ColumnFilters<String> get etag => $composableBuilder(
+      column: $table.etag, builder: (column) => ColumnFilters(column));
+
+  ColumnFilters<int> get fetchedAt => $composableBuilder(
+      column: $table.fetchedAt, builder: (column) => ColumnFilters(column));
+}
+
+class $$QuotedPostCacheTableOrderingComposer
+    extends Composer<_$AppDatabase, $QuotedPostCacheTable> {
+  $$QuotedPostCacheTableOrderingComposer({
+    required super.$db,
+    required super.$table,
+    super.joinBuilder,
+    super.$addJoinBuilderToRootComposer,
+    super.$removeJoinBuilderFromRootComposer,
+  });
+  ColumnOrderings<int> get id => $composableBuilder(
+      column: $table.id, builder: (column) => ColumnOrderings(column));
+
+  ColumnOrderings<String> get postUrl => $composableBuilder(
+      column: $table.postUrl, builder: (column) => ColumnOrderings(column));
+
+  ColumnOrderings<String> get sessionAddress => $composableBuilder(
+      column: $table.sessionAddress,
+      builder: (column) => ColumnOrderings(column));
+
+  ColumnOrderings<String> get postJson => $composableBuilder(
+      column: $table.postJson, builder: (column) => ColumnOrderings(column));
+
+  ColumnOrderings<String> get etag => $composableBuilder(
+      column: $table.etag, builder: (column) => ColumnOrderings(column));
+
+  ColumnOrderings<int> get fetchedAt => $composableBuilder(
+      column: $table.fetchedAt, builder: (column) => ColumnOrderings(column));
+}
+
+class $$QuotedPostCacheTableAnnotationComposer
+    extends Composer<_$AppDatabase, $QuotedPostCacheTable> {
+  $$QuotedPostCacheTableAnnotationComposer({
+    required super.$db,
+    required super.$table,
+    super.joinBuilder,
+    super.$addJoinBuilderToRootComposer,
+    super.$removeJoinBuilderFromRootComposer,
+  });
+  GeneratedColumn<int> get id =>
+      $composableBuilder(column: $table.id, builder: (column) => column);
+
+  GeneratedColumn<String> get postUrl =>
+      $composableBuilder(column: $table.postUrl, builder: (column) => column);
+
+  GeneratedColumn<String> get sessionAddress => $composableBuilder(
+      column: $table.sessionAddress, builder: (column) => column);
+
+  GeneratedColumn<String> get postJson =>
+      $composableBuilder(column: $table.postJson, builder: (column) => column);
+
+  GeneratedColumn<String> get etag =>
+      $composableBuilder(column: $table.etag, builder: (column) => column);
+
+  GeneratedColumn<int> get fetchedAt =>
+      $composableBuilder(column: $table.fetchedAt, builder: (column) => column);
+}
+
+class $$QuotedPostCacheTableTableManager extends RootTableManager<
+    _$AppDatabase,
+    $QuotedPostCacheTable,
+    QuotedPostCacheData,
+    $$QuotedPostCacheTableFilterComposer,
+    $$QuotedPostCacheTableOrderingComposer,
+    $$QuotedPostCacheTableAnnotationComposer,
+    $$QuotedPostCacheTableCreateCompanionBuilder,
+    $$QuotedPostCacheTableUpdateCompanionBuilder,
+    (
+      QuotedPostCacheData,
+      BaseReferences<_$AppDatabase, $QuotedPostCacheTable, QuotedPostCacheData>
+    ),
+    QuotedPostCacheData,
+    PrefetchHooks Function()> {
+  $$QuotedPostCacheTableTableManager(
+      _$AppDatabase db, $QuotedPostCacheTable table)
+      : super(TableManagerState(
+          db: db,
+          table: table,
+          createFilteringComposer: () =>
+              $$QuotedPostCacheTableFilterComposer($db: db, $table: table),
+          createOrderingComposer: () =>
+              $$QuotedPostCacheTableOrderingComposer($db: db, $table: table),
+          createComputedFieldComposer: () =>
+              $$QuotedPostCacheTableAnnotationComposer($db: db, $table: table),
+          updateCompanionCallback: ({
+            Value<int> id = const Value.absent(),
+            Value<String> postUrl = const Value.absent(),
+            Value<String> sessionAddress = const Value.absent(),
+            Value<String> postJson = const Value.absent(),
+            Value<String?> etag = const Value.absent(),
+            Value<int> fetchedAt = const Value.absent(),
+          }) =>
+              QuotedPostCacheCompanion(
+            id: id,
+            postUrl: postUrl,
+            sessionAddress: sessionAddress,
+            postJson: postJson,
+            etag: etag,
+            fetchedAt: fetchedAt,
+          ),
+          createCompanionCallback: ({
+            Value<int> id = const Value.absent(),
+            required String postUrl,
+            required String sessionAddress,
+            required String postJson,
+            Value<String?> etag = const Value.absent(),
+            required int fetchedAt,
+          }) =>
+              QuotedPostCacheCompanion.insert(
+            id: id,
+            postUrl: postUrl,
+            sessionAddress: sessionAddress,
+            postJson: postJson,
+            etag: etag,
+            fetchedAt: fetchedAt,
+          ),
+          withReferenceMapper: (p0) => p0
+              .map((e) => (
+                    e.readTable<$QuotedPostCacheTable, QuotedPostCacheData>(
+                        table),
+                    BaseReferences<_$AppDatabase, $QuotedPostCacheTable,
+                        QuotedPostCacheData>(db, table, e)
+                  ))
+              .toList(),
+          prefetchHooksCallback: null,
+        ));
+}
+
+typedef $$QuotedPostCacheTableProcessedTableManager = ProcessedTableManager<
+    _$AppDatabase,
+    $QuotedPostCacheTable,
+    QuotedPostCacheData,
+    $$QuotedPostCacheTableFilterComposer,
+    $$QuotedPostCacheTableOrderingComposer,
+    $$QuotedPostCacheTableAnnotationComposer,
+    $$QuotedPostCacheTableCreateCompanionBuilder,
+    $$QuotedPostCacheTableUpdateCompanionBuilder,
+    (
+      QuotedPostCacheData,
+      BaseReferences<_$AppDatabase, $QuotedPostCacheTable, QuotedPostCacheData>
+    ),
+    QuotedPostCacheData,
     PrefetchHooks Function()>;
 typedef $$AttachmentCacheTableCreateCompanionBuilder = AttachmentCacheCompanion
     Function({
@@ -16279,6 +16826,8 @@ class $AppDatabaseManager {
       $$ListFeedsTableTableManager(_db, _db.listFeeds);
   $$FeedCacheTableTableManager get feedCache =>
       $$FeedCacheTableTableManager(_db, _db.feedCache);
+  $$QuotedPostCacheTableTableManager get quotedPostCache =>
+      $$QuotedPostCacheTableTableManager(_db, _db.quotedPostCache);
   $$AttachmentCacheTableTableManager get attachmentCache =>
       $$AttachmentCacheTableTableManager(_db, _db.attachmentCache);
   $$BookmarkedAppsTableTableManager get bookmarkedApps =>
