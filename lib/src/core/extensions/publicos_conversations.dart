@@ -4,6 +4,7 @@ import 'dart:io' show File, Platform;
 import 'dart:typed_data';
 import 'package:crypto/crypto.dart' show sha256;
 import 'package:drift/drift.dart';
+import 'package:flutter/widgets.dart' show AppLifecycleState, WidgetsBinding;
 import 'package:flutter_local_notifications/flutter_local_notifications.dart'
     hide Message;
 import 'package:flutter_local_notifications/flutter_local_notifications.dart'
@@ -2225,6 +2226,15 @@ extension PublicOSConversations on PublicOS {
       return;
     }
     if (conversationTopic.isEmpty) return;
+
+    // The chat on screen shows the message already: no notification for it.
+    // The tracker is a static of the main isolate (null in a background one),
+    // and only counts while the app is in front.
+    if (activeConversationTopic != null &&
+        conversationTopic == activeConversationTopic &&
+        WidgetsBinding.instance.lifecycleState == AppLifecycleState.resumed) {
+      return;
+    }
 
     // FG callers gate on `live_notifications`; bg callers (the sweep, which
     // already lives behind its own user toggle in publicos_client settings)
